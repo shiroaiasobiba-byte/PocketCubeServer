@@ -1,0 +1,11 @@
+<resources>
+    <!-- 暗い背景に緑のアクセント1色。起動直後の白い画面を出さないため、背景色をここでも決める -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorPrimary">@color/bg</item>
+        <item name="android:colorPrimaryDark">@color/bg</item>
+    </style>
+</resources>

@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 起動アニメと同じ、2x2x2 のブロックでできた立方体 -->
+    <path android:fillColor="#8FD694" android:pathData="M54,30 L75,42 L54,54 L33,42 Z" />
+    <path android:fillColor="#5FA864" android:pathData="M33,42 L54,54 L54,78 L33,66 Z" />
+    <path android:fillColor="#3D7743" android:pathData="M54,54 L75,42 L75,66 L54,78 Z" />
+    <path android:strokeColor="#111311" android:strokeWidth="1.5"
+        android:pathData="M43.5,36 L64.5,48 M64.5,36 L43.5,48 M43.5,48 L43.5,72 M33,54 L54,66 M64.5,48 L64.5,72 M54,66 L75,54" />
+</vector>
