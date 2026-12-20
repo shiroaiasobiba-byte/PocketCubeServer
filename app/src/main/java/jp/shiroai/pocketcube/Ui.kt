@@ -96,7 +96,11 @@ fun Context.card(padDp: Int = 16): LinearLayout = vbox(padDp, padDp).apply {
     background = roundRect(C.SURFACE, 16f, this@card)
 }
 
-fun <T : View> LinearLayout.add(v: T, params: LinearLayout.LayoutParams = lp()): T {
+/**
+ * 足す。区切り線など、自分で大きさを決めてある部品はその大きさのまま足す。
+ * （上書きすると高さが「中身に合わせる」になり、短い画面で区切り線が画面いっぱいに伸びていた）
+ */
+fun <T : View> LinearLayout.add(v: T, params: LinearLayout.LayoutParams = (v.layoutParams as? LinearLayout.LayoutParams) ?: lp()): T {
     addView(v, params); return v
 }
 

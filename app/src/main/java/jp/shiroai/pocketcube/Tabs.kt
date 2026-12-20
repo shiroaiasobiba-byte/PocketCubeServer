@@ -175,7 +175,7 @@ class ModsTab(main: MainScreen, p: Profile) : Tab(main, p) {
                 rebuild()
             }, lp().margins(act, b = 12))
         }
-        for (msg in Mods.problems(list)) add(act.note(msg, warn = true), lp().margins(act, b = 8))
+        for (msg in Mods.problems(list, p)) add(act.note(msg, warn = true), lp().margins(act, b = 8))
 
         if (list.isEmpty()) {
             add(act.note("まだ入っていません。下のボタンから .jar ファイルを選んで追加できます。"))
@@ -196,16 +196,26 @@ class ModsTab(main: MainScreen, p: Profile) : Tab(main, p) {
                         load()
                     }
                 }
-                row.setOnLongClickListener {
-                    act.confirm("${m.name} を削除しますか？", "ファイル ${m.file.name} を消します。", "削除する", danger = true) {
-                        if (m.file.delete()) { if (live) changedWhileRunning = true; load() } else { act.toast("削除できませんでした"); load() }
+                fun askDelete() {
+                    val more = if (live) "\n動いているサーバーには、再起動すると反映されます。" else ""
+                    act.confirm("${m.name} を削除しますか？", "ファイル ${m.file.name} を消します。元には戻せません。$more", "削除する", danger = true) {
+                        if (m.file.delete()) { if (live) changedWhileRunning = true; act.toast("削除しました"); load() } else { act.toast("削除できませんでした"); load() }
                     }
-                    true
                 }
+                row.setOnLongClickListener { askDelete(); true }
+                // スイッチの左にゴミ箱
+                val trash = android.widget.ImageView(act).apply {
+                    setImageResource(R.drawable.ic_trash)
+                    imageTintList = android.content.res.ColorStateList.valueOf(C.TEXT2)
+                    contentDescription = "${m.name} を削除"
+                    setPadding(act.dp(10), act.dp(10), act.dp(10), act.dp(10))
+                    clickable(20f) { askDelete() }
+                }
+                row.addView(trash, row.childCount - 1, LinearLayout.LayoutParams(act.dp(44), act.dp(44)).margins(act, r = 4))
                 c.add(row)
             }
             add(c)
-            add(act.text("長押しで削除できます。", 12f, C.TEXT3), lp().margins(act, t = 6))
+            add(act.text("ゴミ箱か長押しで削除できます。止めるだけならスイッチでオフにしてください。", 12f, C.TEXT3), lp().margins(act, t = 6))
         }
 
         gap(16)
@@ -233,15 +243,28 @@ class ModsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         if (uris.isEmpty()) data.data?.let { uris += it }
         if (uris.isEmpty()) return
         val live = ServerManager.isLive && ServerManager.runningProfileId == p.id
-        // Mods.add は、うまくいったら null、だめなら理由を返す
-        bg({ uris.map { Mods.add(act, p, it) } }) { r ->
-            val results = r.getOrNull() ?: listOf("追加できませんでした")
-            val ok = results.count { it == null }
-            val errors = results.filterNotNull()
+        // 入れたあと、このワールドに合うか（ローダー・Minecraft のバージョン）も確かめる
+        bg({
+            uris.map { u ->
+                val (err, file) = Mods.addFile(act, p, u)
+                val warn = file?.let { f -> Mods.fitProblem(Mods.inspect(f), p) }
+                Triple(err, file, warn)
+            }
+        }) { r ->
+            val results = r.getOrNull() ?: listOf(Triple("追加できませんでした", null, null))
+            val ok = results.count { it.first == null }
+            val errors = results.mapNotNull { it.first }
+            val warns = results.mapNotNull { it.third }
             when {
-                errors.isEmpty() -> act.toast("${ok}個追加しました")
+                errors.isEmpty() && warns.isEmpty() -> act.toast("${ok}個追加しました")
                 ok == 0 && errors.size == 1 -> act.toast(errors[0])
-                else -> act.confirm("${ok}個追加しました", "入れられなかったもの:\n" + errors.joinToString("\n"), "OK") {}
+                else -> {
+                    val msg = buildString {
+                        if (warns.isNotEmpty()) append("合わないかもしれないもの:\n" + warns.joinToString("\n") + "\n\nスイッチでオフにするか、長押しで削除できます。")
+                        if (errors.isNotEmpty()) { if (isNotEmpty()) append("\n\n"); append("入れられなかったもの:\n" + errors.joinToString("\n")) }
+                    }
+                    act.confirm("${ok}個追加しました", msg, "OK") {}
+                }
             }
             if (ok > 0 && live) changedWhileRunning = true
             load()

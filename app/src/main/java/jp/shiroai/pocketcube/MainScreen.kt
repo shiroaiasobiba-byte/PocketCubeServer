@@ -266,9 +266,19 @@ class HomeTab(main: MainScreen, p: Profile) : Tab(main, p) {
                             Profiles.setCurrent(act, p)
                             ServerService.send(act, ServerService.ACTION_START, p.id)
                         }
+                        // 合わない MOD（Minecraft のバージョン違いなど）があれば先に知らせる
+                        fun checkMods() {
+                            if (p.type.addonDir == null) { go(); return }
+                            bg({ Mods.problems(Mods.list(act, p), p) }) { r ->
+                                val probs = r.getOrNull().orEmpty()
+                                if (probs.isEmpty()) go()
+                                else act.confirm("合わない${p.type.addonWord}があります", probs.take(6).joinToString("\n\n") +
+                                    "\n\nこのまま起動すると止まることがあります。${p.type.addonWord}タブでオフにできます。", "このまま起動") { go() }
+                            }
+                        }
                         // メモリ上限が多すぎそうなら、先に確かめる
                         val warn = Stability.preStartWarning(act)
-                        if (warn != null) act.confirm("メモリが足りないかもしれません", warn, "このまま起動") { go() } else go()
+                        if (warn != null) act.confirm("メモリが足りないかもしれません", warn, "このまま起動") { checkMods() } else checkMods()
                     }
                     b.setEnabledLook(!otherRunning)
                     btns.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

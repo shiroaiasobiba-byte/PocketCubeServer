@@ -41,7 +41,7 @@ object Catalog {
 
     /** 公開するリポジトリの URL（Paper の配布元は User-Agent に連絡先を書くよう求めている） */
     const val REPO_URL = "https://github.com/shiroaiasobiba-byte/PocketCubeServer"
-    const val USER_AGENT = "PocketCubeServer/1.0.0 (+$REPO_URL)"
+    const val USER_AGENT = "PocketCubeServer/1.0.1 (+$REPO_URL)"
 
     private const val MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
     private const val FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge"

@@ -231,12 +231,19 @@ class ServerService : Service() {
             }
             // この起動のあとにできたクラッシュレポート（MOD の競合など）
             val report = Crash.newestSince(this, p, t0 - 5_000)
+            // ログから理由を探す（Fabric の「Incompatible mods」はクラッシュレポートを出さない）
+            val reason = ServerManager.allLines().let { all ->
+                // 今回の起動の分だけ（前の起動のログで間違えないように）
+                val from = all.indexOfLast { it.level == ServerManager.Level.APP && it.text.startsWith("サーバーを起動します") }
+                Crash.explain(all.drop(maxOf(0, from + 1)).filter { it.level != ServerManager.Level.APP }.map { it.text })
+            }
             failedBoots = if (r.reachedRunning) 0 else failedBoots + 1
             val now = System.currentTimeMillis()
             crashes.removeAll { now - it > Stability.RESTART_WINDOW_MS }
             val why = when {
                 !Stability.autoRestart(this) -> null
                 // 起動の途中でレポートが出たときは、MOD を直さないとまた同じところで落ちる
+                reason?.modProblem == true && !r.reachedRunning -> "MOD が合わないため起動できませんでした。自動の再起動はしません。MOD タブで直してから起動してください"
                 report != null && !r.reachedRunning -> "起動の途中でクラッシュしたので、自動の再起動はしません。MOD の組み合わせなどを直してから起動してください"
                 failedBoots >= 2 -> "起動の途中で2回続けて止まったので、自動の再起動はしません。ログを確かめてください"
                 crashes.size >= Stability.RESTART_MAX -> "10分の間に${Stability.RESTART_MAX}回落ちたので、自動の再起動はやめます"
@@ -245,7 +252,7 @@ class ServerService : Service() {
             val restart = why == ""
             if (!why.isNullOrEmpty()) ServerManager.log(why)
             // 「ダウンしました。レポートを開きますか？」を画面と通知で知らせる
-            Crash.reportDown(this, p, code, report, restart)
+            Crash.reportDown(this, p, code, report, restart, reason)
             if (!restart) break
             crashes += now
             ServerManager.log("${Stability.RESTART_DELAY_MS / 1000}秒後に自動で再起動します（${crashes.size}回目）")

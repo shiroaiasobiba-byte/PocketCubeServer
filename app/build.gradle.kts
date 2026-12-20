@@ -10,8 +10,8 @@ android {
         applicationId = "jp.shiroai.pocketcube"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.0"
+        versionCode = 8
+        versionName = "1.0.1"
         ndk {
             // POCO F5 は 64bit ARM。Termux の Java も aarch64 版を使う
             abiFilters += "arm64-v8a"

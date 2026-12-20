@@ -19,7 +19,41 @@ import java.io.RandomAccessFile
 object Crash {
 
     /** 落ちたときの記録。画面でまだ聞いていないものを pending に入れておく */
-    data class Down(val profileId: String, val time: Long, val code: Int, val report: File?, val willRestart: Boolean)
+    data class Down(val profileId: String, val time: Long, val code: Int, val report: File?, val willRestart: Boolean, val reason: Reason? = null)
+
+    /** ログから分かった止まった理由。modProblem なら MOD を直さないとまた同じところで止まる */
+    data class Reason(val summary: String, val details: List<String>, val modProblem: Boolean)
+
+    private val fabricLine = Regex("Mod '(.+?)' \\((.+?)\\) (\\S+) requires (.+?) of '(.+?)' \\((.+?)\\), (?:but only the wrong version is present: (\\S+?)!|which is missing!)")
+
+    /** 今回の起動のログ（アプリが受け取った分）から、よくある止まり方を探す */
+    fun explain(lines: List<String>): Reason? {
+        val all = lines.joinToString("\n")
+        when {
+            all.contains("Incompatible mods found") || all.contains("Incompatible mod set") || all.contains("are incompatible with the game or each other") -> {
+                val d = fabricLine.findAll(all).map { m ->
+                    val mod = m.groupValues[1]; val dep = m.groupValues[5]; val need = m.groupValues[4].removePrefix("any version").removePrefix("version ").trim(); val present = m.groupValues[7]
+                    if (present.isNotEmpty()) "「$mod」は $dep ${need.ifEmpty { "の別のバージョン" }} 用です（今は $present）"
+                    else "「$mod」には $dep が必要ですが、入っていません"
+                }.distinct().take(6).toList()
+                val details = d.ifEmpty { lines.filter { it.trim().startsWith("- ") }.map { it.trim() }.distinct().take(6) }
+                return Reason("MOD がこのワールドの Minecraft のバージョンや、ほかの MOD と合わないため、Fabric が起動を止めました。", details, true)
+            }
+            all.contains("Missing or unsupported mandatory dependencies") || all.contains("Mod Loading has failed") || all.contains("ModLoadingException") -> {
+                val details = lines.map { it.trim() }.filter {
+                    it.startsWith("Mod ID:") || it.contains("Requested by:") || it.contains("Expected range:") || it.contains("Actual version:") || it.contains("requires")
+                }.distinct().take(8)
+                return Reason("MOD の前提 MOD が足りないか、バージョンが合わないため、起動できませんでした。", details, true)
+            }
+            all.contains("UnsupportedClassVersionError") ->
+                return Reason("MOD かサーバーが、今の Java より新しい Java を必要としています。", emptyList(), true)
+            all.contains("FAILED TO BIND TO PORT") ->
+                return Reason("ポート ${ServerManager.PORT} がほかのアプリで使われています。ほかのサーバーアプリを止めてから起動してください。", emptyList(), false)
+            all.contains("OutOfMemoryError") ->
+                return Reason("メモリが足りなくなりました。設定でメモリ上限を変えるか、MOD を減らしてください。", emptyList(), false)
+        }
+        return null
+    }
 
     @Volatile var pending: Down? = null
 
@@ -41,8 +75,8 @@ object Crash {
         reports(ctx, p).firstOrNull { it.lastModified() >= since }
 
     /** 落ちたことを記録して、通知を出す（サービスから呼ぶ） */
-    fun reportDown(ctx: Context, p: Profile, code: Int, report: File?, willRestart: Boolean) {
-        val d = Down(p.id, System.currentTimeMillis(), code, report, willRestart)
+    fun reportDown(ctx: Context, p: Profile, code: Int, report: File?, willRestart: Boolean, reason: Reason? = null) {
+        val d = Down(p.id, System.currentTimeMillis(), code, report, willRestart, reason)
         pending = d
         ServerManager.event("サーバーがダウン（コード $code）")
         ServerManager.log(
@@ -56,6 +90,7 @@ object Crash {
         )
         val body = buildString {
             append("「${p.name}」が止まりました（終了コード $code）。")
+            reason?.let { append(it.summary) }
             if (willRestart) append("10秒後に自動で再起動します。")
             append(if (report != null) "クラッシュレポートを開けます。" else "ログを開けます。")
         }
@@ -81,6 +116,26 @@ object Crash {
         val d = synchronized(this) { pending?.also { pending = null } } ?: return
         cancelNotification(act)
         val p = Profiles.get(act, d.profileId) ?: return
+        val r = d.reason
+        if (r != null) {
+            // 理由が分かったときは、やさしく説明して、直す場所（MOD タブ）へ案内する
+            val msg = buildString {
+                append("「${p.name}」が止まりました（終了コード ${d.code}）。\n\n")
+                append(r.summary)
+                if (r.details.isNotEmpty()) append("\n\n" + r.details.joinToString("\n"))
+                if (r.modProblem) append("\n\n${p.type.addonWord}タブで、その${p.type.addonWord}をオフにするか、合う版に入れ替えてください。")
+                if (d.willRestart) append("\n\n10秒後に自動で再起動します。")
+            }
+            val b = android.app.AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("サーバーがダウンしました").setMessage(msg)
+                .setNeutralButton(if (d.report != null) "レポート" else "ログ") { _, _ -> open(act, p, d.report) }
+                .setNegativeButton("閉じる", null)
+            if (r.modProblem && p.type.addonDir != null) b.setPositiveButton("${p.type.addonWord}タブへ") { _, _ ->
+                Profiles.setCurrent(act, p); MainScreen.tabIndex = 3; act.reset(MainScreen(act))
+            }
+            b.show()
+            return
+        }
         val msg = buildString {
             append("「${p.name}」が止まりました（終了コード ${d.code}）。")
             if (d.willRestart) append("\n10秒後に自動で再起動します。")
