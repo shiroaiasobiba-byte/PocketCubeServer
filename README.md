@@ -1,6 +1,6 @@
 # PocketCube Server
 
-Android のスマホの中で、Minecraft: Java Edition のサーバーを動かすアプリです。
+Android のスマホの中で、Minecraft のサーバー（Java Edition と、統合版〈Bedrock Edition〉）を動かすアプリです。
 PC を用意しなくても、スマホ1台で友達と遊ぶサーバーが立てられます。
 
 made by しろのAIあそびば
@@ -17,12 +17,13 @@ made by しろのAIあそびば
 
 ## できること
 
-- サーバーの種類を選べます: バニラ / Forge / NeoForge / Fabric / Quilt / Paper
-- Minecraft 1.18 以降のバージョンに対応（正式リリースのみ）
+- サーバーの種類を選べます: バニラ / Forge / NeoForge / Fabric / Quilt / Paper（Java版）、PowerNukkitX（統合版）
+- Java版は Minecraft 1.18 以降のバージョンに対応（正式リリースのみ）
+- 統合版は PowerNukkitX が対応しているバージョンだけ（PowerNukkitX 3.0.8 なら 26.70）
 - ワールドを複数作って切り替えられます
 - コンソールからコマンドを打てます（＋ボタンからよく使うコマンドを選べます）
-- プレイヤーの管理（ホワイトリスト、OP など）
-- MOD（Paper はプラグイン）の追加
+- プレイヤーの管理（ホワイトリスト〈統合版は許可リスト〉、OP など）
+- MOD（Paper と PowerNukkitX はプラグイン）の追加
 - 毎日の自動バックアップ
 - playit.gg を使って、家の外の友達からも接続できます（任意）
 
@@ -58,6 +59,24 @@ Java は 17（Forge 1.20.1）でしか確かめていません。Java 21 と 25 
 
 ダウンロードしたファイルが本物か確かめたいときは、Releases に書いてある SHA-256 と見比べてください。
 GitHub の Releases の画面でも、ファイルの横に SHA-256 が出ます。
+
+### 1.0.0・1.0.1 から 1.1.0 にするとき
+
+1.1.0 は、1.0.x と別の署名の鍵で作っています（1.0.x の鍵が使えなくなったため）。
+Android は署名が違うアプリを上書きで入れられないので、1.0.x を一度消してから 1.1.0 を入れます。
+アプリを消すと、アプリの中のワールド・バックアップ・MOD・設定・playit の連携も消えます。先にワールドを外に出しておいてください。
+
+1. 1.0.x で、設定 → バックアップ →「今すぐバックアップ」を押して、ワールドごとにバックアップを作ります
+2. バックアップの zip を、アプリの外にコピーします。1.0.x には書き出しのボタンがないので、PC か Mac を使います
+   - USB でつないで「ファイル転送」にし、`Android/data/jp.shiroai.pocketcube/files/profiles/<ID>/backups/` の zip をコピーします（機種によっては Android/data が見えません）
+   - 見えないときは、adb（Android Studio に入っています）で取り出せます: `adb pull /sdcard/Android/data/jp.shiroai.pocketcube/files/profiles/ ~/Desktop/pocketcube-old/`
+3. コピーした zip を、スマホの「ダウンロード」など、アプリの外のフォルダに入れておきます
+4. 1.0.x をアンインストールします
+5. 1.1.0 を入れて、前と同じ種類とバージョンでワールドを作ります。MOD を使っていたら、MOD タブで入れ直します
+6. 設定 → バックアップ →「ほかの場所から取り込む」で、3 の zip を選びます
+7. playit.gg を使っていたら、設定の「外部公開」から連携し直します。前のエージェントのトンネルは、playit.gg のページで新しいエージェントに付け直すか、作り直してください
+
+1.1.0 からは、設定 → バックアップ →「バックアップを書き出す」で、アプリの外に zip を保存できます。
 
 ### 2027年からの変更について
 
@@ -102,6 +121,24 @@ playit.gg は無料で使えますが、アカウントを作るのはご自身�
 5. アプリに出る公開アドレスを、友達に教えます
 
 連携を外したいときは、アプリで鍵を消したあと、playit.gg のページに残ったエージェントも削除してください。
+
+### 統合版（PowerNukkitX）につなぐ
+
+統合版 26.60 からは、接続が NetherNet（WebRTC）という方式になりました。手続きは TCP、ゲームのデータは UDP で流れます。
+
+- 同じ Wi-Fi から: 統合版の「サーバー」タブ →「サーバーを追加」で、アプリに出るアドレスの : の前をサーバーアドレス、後ろ（19132）をポートに入れます
+- 家の外から（playit.gg）: トンネルを2本作ります
+  1. 種類「TCP」、ローカルのポート 19132。友達が「サーバーを追加」に入れるのは、このトンネルのアドレスです
+  2. 種類「UDP」、ローカルのポート 19133。ゲームのデータ用です。アプリが起動のときに、このトンネルのアドレスを pnx.yml の `network-settings.nethernet.advertise-addresses` に書き込みます
+  - 種類「Minecraft Bedrock」のトンネルは前の方式（RakNet）用なので使えません
+  - トンネルを作ったり変えたりしたら、サーバーを再起動してください
+
+アプリは `network-settings.nethernet.udpPort` を 19133 に固定します（0 のままだと毎回ちがうポートになり、外からつながらないため）。
+
+作者の環境で、POCO F5 のサーバーに playit.gg 経由で外から入れることを確かめました。iPhone・iPad の統合版は、外から入れないことがあるという報告があります。
+
+NetherNet に必要な通信の部品（libdatachannel-java.so）は、Android 用にビルドしたものを APK とこのリポジトリに入れてあります。
+自分でビルドし直すときは [docs/BUILD_NATIVE_ANDROID.md](docs/BUILD_NATIVE_ANDROID.md) を見てください。
 
 ## 注意
 
@@ -150,7 +187,7 @@ Android/data/jp.shiroai.pocketcube/files/profiles/<ID>/server/
 ```
 
 - MOD: `mods/`（Paper は `plugins/`）
-- バックアップ: `profiles/<ID>/backups/`
+- バックアップ: `profiles/<ID>/backups/`（アプリを消すと一緒に消えます。残したいときは「バックアップを書き出す」で外に保存してください）
 
 MOD はアプリの MOD タブから .jar を選んで追加できます。遊ぶ PC 側にも同じ MOD が必要です。
 
@@ -167,6 +204,7 @@ MOD はアプリの MOD タブから .jar を選んで追加できます。遊�
 | Fabric | meta.fabricmc.net |
 | Quilt | meta.quiltmc.org / quiltmc.org |
 | Paper | fill.papermc.io（PaperMC の公式 API） |
+| PowerNukkitX（統合版） | GitHub の PowerNukkitX のリリース（api.github.com / github.com） |
 | playit のプログラム（任意） | Termux User Repository（tur.kcubeterm.com、つながらないときは GitHub 上の一覧） |
 | playit の連携・アドレス | api.playit.gg |
 

@@ -71,6 +71,12 @@ object Installer {
                 p.installed = true
                 Profiles.save(ctx, p)
             }
+            if (p.type.isBedrock && pnxNeedsUpdate(ctx, p)) {
+                // 1.1.0-dev1 で作ったワールドなど: 通信の部品を足して、起動の引数を新しくする
+                ensurePnxNative(ctx, p)
+                p.launch = launchArgs(ctx, p)
+                Profiles.save(ctx, p)
+            }
             pr.loaderDone = true; pr.loaderFraction = 1f
             pr.loaderText = "${p.type.label} の準備ができました"
             log("準備ができました: ${p.description}")
@@ -324,7 +330,7 @@ object Installer {
         }
 
         pr.loaderText = "ダウンロードを準備中"; pr.loaderFraction = -1f; changed()
-        checkSpace(dir.apply { mkdirs() }, 300_000_000)
+        checkSpace(dir.apply { mkdirs() }, if (p.type.isBedrock) 150_000_000 else 300_000_000)
         when (p.type) {
             ServerType.FORGE, ServerType.NEOFORGE -> {
                 val v = p.loader ?: throw IllegalStateException("バージョンが決まっていません")
@@ -367,7 +373,195 @@ object Installer {
                 val (url, sha1) = retrying("サーバー本体の情報の取得") { Catalog.vanillaDownload(p.mc) }
                 dl(url, File(dir, "server.jar"), sha1 = sha1)
             }
+            ServerType.PNX -> {
+                stage = "サーバー本体のダウンロード"
+                val tag = p.loader ?: throw IllegalStateException("バージョンが決まっていません")
+                val rel = retrying("PowerNukkitX の情報の取得") { Catalog.pnxDownload(tag) }
+                if (rel.sha256 == null) log("  GitHub がチェックサムを出していないので、確かめずに使います")
+                val jar = File(dir, PNX_JAR)
+                dl(rel.url, jar, sha256 = rel.sha256)
+                // 新しい版は Java 25 で作られていることがあるので、jar の中を見て必要な Java を決める
+                stage = "必要な Java の確認"
+                val need = javaNeededBy(jar)
+                log("  PowerNukkitX $tag に必要な Java: ${need ?: "不明（${p.java} のまま）"}")
+                if (need != null && need > p.java) {
+                    log("  Java ${p.java} では動かないので、Java $need を入れます")
+                    p.java = need
+                    Profiles.save(ctx, p)
+                    progress.javaDone = false; progress.javaText = "Java $need を入れます"; changed()
+                    ensureJava(ctx, need)
+                    progress.javaDone = true; progress.javaText = "Java $need（準備できています）"; changed()
+                }
+                ensurePnxNative(ctx, p)
+            }
         }
+    }
+
+    const val PNX_JAR = "powernukkitx.jar"
+
+    // ---- PowerNukkitX の通信の部品（libdatachannel） ----
+    //
+    // 統合版 26.x のつなぎ方（NetherNet）は、WebRTC の部品 libdatachannel を使う。
+    // PowerNukkitX の jar に入っているのはパソコン用（Linux の glibc / musl など）だけで、
+    // Android（bionic）では読み込めずに起動直後に止まる。
+    // そこで、同じ部品の Android 用（同じ作者の配布元にある arm64-v8a 版）を取ってきて、
+    // アプリの内部（files/pnx-natives）に置き、-Djava.library.path で先にそれを読ませる。
+
+    const val PNX_NATIVE_DIR = "natives"
+    private const val PNX_NATIVE_FILE = "libdatachannel-java.so"
+    private const val OPENCOLLAB = "https://repo.opencollab.dev"
+    private const val LDC_GROUP_PATH = "dev/opencollab"
+    /** PowerNukkitX 3.0.6〜3.0.8 が使っている版（リリースの libs.versions.toml より） */
+    private const val LDC_KNOWN_VERSION = "0.24.6.0-20261023.142230-9"
+
+    /**
+     * 置き場所はアプリの内部（files/pnx-natives）。ワールドのある Android/data/... は
+     * 実行できない（noexec）場所なので、そこに置くと読み込めない（1.1.0-dev2 で起きた）。
+     */
+    fun pnxNativeFile(ctx: Context, @Suppress("UNUSED_PARAMETER") p: Profile): File =
+        bundledPnxNative(ctx) ?: File(File(ctx.filesDir, "pnx-natives"), PNX_NATIVE_FILE)
+
+    /**
+     * APK に入れた Android 用（scripts/build-libdatachannel-android.sh で PowerNukkitX の版に合わせてビルドしたもの）。
+     * インストール時に nativeLibraryDir へ取り出される（build.gradle.kts の useLegacyPackaging）。
+     */
+    fun bundledPnxNative(ctx: Context): File? =
+        ctx.applicationInfo.nativeLibraryDir?.let { File(it, PNX_NATIVE_FILE) }?.takeIf { it.isFile && it.length() > 0 }
+
+    /** dev2 で置いていた場所（ワールドの中）。あれば取り直さずに移す */
+    private fun oldPnxNativeFile(ctx: Context, p: Profile) = File(File(Profiles.serverDir(ctx, p), PNX_NATIVE_DIR), PNX_NATIVE_FILE)
+
+    fun pnxNeedsUpdate(ctx: Context, p: Profile): Boolean =
+        p.type.isBedrock && (!pnxNativeFile(ctx, p).isFile || p.launch != launchArgs(ctx, p))
+
+    /** PowerNukkitX のそのリリースが使っている libdatachannel の版。読めなければ分かっている版 */
+    private fun ldcVersionFor(tag: String?): String {
+        if (tag != null) {
+            try {
+                val toml = Catalog.getText("https://raw.githubusercontent.com/PowerNukkitX/PowerNukkitX/$tag/gradle/libs.versions.toml")
+                Regex("dev-opencollab-libdatachannel\\s*=\\s*\"([^\"]+)\"").find(toml)?.let { return it.groupValues[1] }
+            } catch (e: Exception) {
+                log("  libdatachannel の版を読めませんでした（${friendly(e)}）。$LDC_KNOWN_VERSION を使います")
+            }
+        }
+        return LDC_KNOWN_VERSION
+    }
+
+    /** maven-metadata.xml から、その分類（android-arm64-v8a など）の一番新しいスナップショットの版を読む */
+    private fun latestSnapshot(metaUrl: String, classifier: String?, ext: String): String? = try {
+        val xml = Catalog.getText(metaUrl)
+        Regex("<snapshotVersion>(.*?)</snapshotVersion>", RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }
+            .firstOrNull { sv ->
+                val c = Regex("<classifier>([^<]*)</classifier>").find(sv)?.groupValues?.get(1)
+                val e = Regex("<extension>([^<]*)</extension>").find(sv)?.groupValues?.get(1)
+                c == classifier && e == ext
+            }?.let { Regex("<value>([^<]*)</value>").find(it)?.groupValues?.get(1) }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Android 用の libdatachannel-java.so を natives/ に置く（もうあれば何もしない） */
+    fun ensurePnxNative(ctx: Context, p: Profile) {
+        val dl = File(ctx.filesDir, "pnx-natives")
+        val dlStamp = File(dl, "libdatachannel.version")
+        if (bundledPnxNative(ctx) != null) {
+            // アプリに入っているものを使うので、前に取ってきたものは消す
+            if (dl.exists()) dl.deleteRecursively()
+        } else if (dlStamp.isFile && dlStamp.readText().contains("0.24.1.1")) {
+            // 1.1.0-dev3 で取ってきた元の作者の版は合わないので消す
+            dl.deleteRecursively()
+            log("前に取ってきた合わない通信の部品を消しました")
+        }
+        val dest = pnxNativeFile(ctx, p)
+        val stamp = File(dest.parentFile, "libdatachannel.version")
+        if (dest.isFile && dest.length() > 0) {
+            if (dest == bundledPnxNative(ctx)) log("通信の部品は、アプリに入っているもの（Android 用にビルドしたもの）を使います")
+            return
+        }
+        log("※ このアプリには通信の部品（libdatachannel-java.so）が入っていません。docs/BUILD_NATIVE_ANDROID.md の手順でビルドして入れてください。配布元を探してみます")
+        val old = oldPnxNativeFile(ctx, p)
+        if (old.isFile && old.length() > 0) {
+            dest.parentFile?.mkdirs()
+            old.copyTo(dest, overwrite = true)
+            File(old.parentFile, "libdatachannel.version").takeIf { it.isFile }?.copyTo(File(dest.parentFile, "libdatachannel.version"), overwrite = true)
+            old.parentFile?.deleteRecursively()
+            log("通信の部品を、読み込める場所（アプリの内部）へ移しました")
+            return
+        }
+        stage = "通信の部品（libdatachannel）の準備"
+        progress.loaderText = "通信の部品を準備中"; progress.loaderFraction = -1f; changed()
+        val ver = ldcVersionFor(p.loader)
+        log("PowerNukkitX の通信の部品（libdatachannel $ver の Android 用）を取ってきます")
+        val snapshot = Regex("^(.+)-\\d{8}\\.\\d{6}-\\d+$").find(ver)?.groupValues?.get(1)
+        // 試す順: 同じ版の jar → 同じ系列の一番新しい jar → まとめた .aar
+        val tries = mutableListOf<String>()
+        if (snapshot != null) {
+            val base = "$OPENCOLLAB/maven-snapshots/$LDC_GROUP_PATH"
+            val dir = "$base/libdatachannel-java/$snapshot-SNAPSHOT"
+            tries += "$dir/libdatachannel-java-$ver-android-arm64-v8a.jar"
+            latestSnapshot("$dir/maven-metadata.xml", "android-arm64-v8a", "jar")?.let { tries += "$dir/libdatachannel-java-$it-android-arm64-v8a.jar" }
+            val adir = "$base/libdatachannel-java-android/$snapshot-SNAPSHOT"
+            tries += "$adir/libdatachannel-java-android-$ver.aar"
+            latestSnapshot("$adir/maven-metadata.xml", null, "aar")?.let { tries += "$adir/libdatachannel-java-android-$it.aar" }
+        } else {
+            val base = "$OPENCOLLAB/maven-releases/$LDC_GROUP_PATH"
+            tries += "$base/libdatachannel-java/$ver/libdatachannel-java-$ver-android-arm64-v8a.jar"
+            tries += "$base/libdatachannel-java-android/$ver/libdatachannel-java-android-$ver.aar"
+        }
+        // 元の作者（tel.schich）の Android 用は、PowerNukkitX の改造版と関数が合わず起動時に止まる（1.1.0-dev3）ので使わない
+        val tmp = File(ctx.cacheDir, "ldc-android.zip")
+        var lastError: Exception? = null
+        for (url in tries.distinct()) {
+            try {
+                log("  ダウンロード: $url")
+                download(url, tmp) { _, _ -> }
+                java.util.zip.ZipFile(tmp).use { z ->
+                    val e = z.getEntry("native/$PNX_NATIVE_FILE") ?: z.getEntry("jni/arm64-v8a/$PNX_NATIVE_FILE")
+                        ?: throw IllegalStateException("中に arm64-v8a の $PNX_NATIVE_FILE がありません")
+                    dest.parentFile?.mkdirs()
+                    val part = File(dest.path + ".part")
+                    z.getInputStream(e).use { input -> part.outputStream().use { input.copyTo(it) } }
+                    dest.delete()
+                    if (!part.renameTo(dest)) throw IOException("保存できませんでした: ${dest.path}")
+                }
+                stamp.writeText(url.substringAfterLast('/') + "\n")
+                log("  通信の部品を置きました（${dest.length() / 1000}KB）")
+                return
+            } catch (e: Exception) {
+                lastError = e
+                log("  使えませんでした（${friendly(e)}）")
+            } finally {
+                tmp.delete()
+            }
+        }
+        throw IllegalStateException("PowerNukkitX の通信の部品（Android 用の libdatachannel）がありません。" +
+            "Mac で scripts/build-libdatachannel-android.sh を動かしてアプリに入れてから、ビルドし直してください", lastError)
+    }
+
+    /**
+     * jar の中の .class の版から、動かすのに要る Java を出す（65 → 21、69 → 25）。
+     * このアプリで入れられる Java（17・21・25）のうち、足りる一番小さいもの。分からなければ null。
+     */
+    fun javaNeededBy(jar: File): Int? {
+        val javaVer = try {
+            java.util.zip.ZipFile(jar).use { z ->
+                val e = z.getEntry("org/powernukkitx/JarStart.class")
+                    ?: z.entries().asSequence().firstOrNull { it.name.startsWith("org/powernukkitx/") && it.name.endsWith(".class") }
+                    ?: return null
+                val b = ByteArray(8)
+                z.getInputStream(e).use { input ->
+                    var n = 0
+                    while (n < 8) { val r = input.read(b, n, 8 - n); if (r < 0) break; n += r }
+                    if (n < 8) return null
+                }
+                val major = ((b[6].toInt() and 0xff) shl 8) or (b[7].toInt() and 0xff)
+                major - 44
+            }
+        } catch (e: Exception) {
+            return null
+        }
+        return listOf(17, 21, 25).firstOrNull { it >= javaVer }
+            ?: throw IllegalStateException("この PowerNukkitX は Java $javaVer が必要で、まだこのアプリでは入れられません")
     }
 
     /** java の後ろに付ける起動の引数（メモリの指定は別に付ける） */
@@ -379,6 +573,23 @@ object Installer {
             ServerType.QUILT -> listOf("-jar", "quilt-server-launch.jar", "nogui")
             ServerType.PAPER -> listOf("-jar", "paper.jar", "nogui")
             ServerType.VANILLA -> listOf("-jar", "server.jar", "nogui")
+            // PowerNukkitX の公式の起動スクリプト（start.sh）と同じ --add-opens を付ける。
+            // --skip-setup: 最初の起動の質問（言語・ポートなど）を出さず既定の値で始める
+            // --accept-license: 起動時のライセンス（LGPL v3）の確認を、準備画面で本人がチェックしたことで代える
+            //   （チェックしていないと ServerManager が起動しない）
+            // -Djava.library.path: Android 用の libdatachannel（ensurePnxNative で置いたもの）を先に読ませる
+            // -Dlibdatachannel.native.datachannel-java.path: それでも読めなかったとき、同梱のパソコン用ではなく
+            //   同じ Android 用をもう一度読ませる（失敗の本当の理由がログに出るように）
+            // -Dlibdatachannel.libc=glibc: 部品の側が「どの libc か」を調べて Android では止まるので、それを飛ばすためだけの指定
+            ServerType.PNX -> listOf(
+                "-Djava.library.path=${pnxNativeFile(ctx, p).parentFile!!.absolutePath}",
+                "-Dlibdatachannel.native.datachannel-java.path=${pnxNativeFile(ctx, p).absolutePath}",
+                "-Dlibdatachannel.libc=glibc",
+                "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+                "--add-opens", "java.base/java.io=ALL-UNNAMED",
+                "--add-opens", "java.base/java.net=ALL-UNNAMED",
+                "-jar", PNX_JAR, "--skip-setup", "--accept-license", "--language=jpn", "--disable-ansi",
+            )
         }
     }
 

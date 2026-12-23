@@ -1,0 +1,4 @@
+PowerNukkitX 3.0.8 / libdatachannel-java 0.24.6.0-20261023.142230-9
+opencollab-incubator/libdatachannel-java @ 0eb42beb7f7b17e8b383ea848a52d1c2da0c8e7c
+mbedTLS 3.6.8 / NDK 29.0.14206865 / arm64-v8a / android-21
+built 2026-12-23T13:28:17Z

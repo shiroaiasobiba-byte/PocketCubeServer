@@ -24,7 +24,8 @@ data class Profile(
     val type: ServerType,
     val mc: String,
     val loader: String?,
-    val java: Int,
+    /** 入れたあとに、サーバー本体が新しい Java を要ると分かったら上げる */
+    var java: Int,
     val created: Long,
     var lastPlayed: Long = 0,
     var installed: Boolean = false,
@@ -35,9 +36,10 @@ data class Profile(
         get() = when (type) {
             ServerType.VANILLA -> "バニラ ・ Minecraft $mc"
             ServerType.PAPER -> "Paper ビルド $loader ・ Minecraft $mc"
+            ServerType.PNX -> "PowerNukkitX $loader ・ 統合版 ${Catalog.bedrockLabel(mc)}"
             else -> "${type.label} $loader ・ Minecraft $mc"
         }
-    val shortDesc: String get() = "${type.label} $mc"
+    val shortDesc: String get() = if (type.isBedrock) "統合版 ${Catalog.bedrockLabel(mc)}" else "${type.label} $mc"
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("type", type.id).put("mc", mc)
@@ -98,7 +100,7 @@ object Profiles {
         var t = System.currentTimeMillis()
         while (File(root(ctx), "p" + t.toString(36)).exists()) t++
         val id = "p" + t.toString(36)
-        val p = Profile(id, name, type, mc, loader, Catalog.javaFor(mc), System.currentTimeMillis())
+        val p = Profile(id, name, type, mc, loader, Catalog.javaFor(type, mc), System.currentTimeMillis())
         save(ctx, p)
         serverDir(ctx, p)
         return p
@@ -203,11 +205,14 @@ object Backup {
     /** 古いものを消すときに残しておくファイル（戻す途中のバックアップなど） */
     private val pinned = java.util.Collections.synchronizedSet(HashSet<String>())
 
-    fun levelName(ctx: Context, p: Profile): String = ServerProps.of(ctx, p)["level-name"]?.ifEmpty { null } ?: "world"
+    fun levelName(ctx: Context, p: Profile): String =
+        if (p.type.isBedrock) "worlds" else ServerProps.of(ctx, p)["level-name"]?.ifEmpty { null } ?: "world"
 
     /** バックアップの対象（Paper の古い形式はネザーとエンドが別フォルダ） */
     fun worldDirs(ctx: Context, p: Profile): List<File> {
         val sd = Profiles.serverDir(ctx, p)
+        // 統合版（PowerNukkitX）は worlds/ の下にワールドが並ぶので、まとめて1つとして扱う
+        if (p.type.isBedrock) return listOf(File(sd, "worlds")).filter { it.isDirectory }
         val n = levelName(ctx, p)
         return listOf(n, "${n}_nether", "${n}_the_end").map { File(sd, it) }.filter { it.isDirectory }
     }
@@ -304,7 +309,7 @@ object Backup {
             }
             // zip のワールド名が今の設定と違うときは、zip の方に合わせる
             val main = tops.firstOrNull { File(it, "level.dat").isFile }?.name
-            if (main != null && main != levelName(ctx, p)) {
+            if (!p.type.isBedrock && main != null && main != levelName(ctx, p)) {
                 ServerProps.of(ctx, p).apply { this["level-name"] = main; save() }
             }
         } finally {
@@ -315,6 +320,11 @@ object Backup {
 
     /** ほかの構成のワールドをコピーする（新しい構成を作るとき） */
     fun copyWorld(ctx: Context, from: Profile, to: Profile, log: (String) -> Unit) {
+        // Java 版と統合版はワールドの形がまったく違うので、混ぜない（画面でも選べないようにしてある）
+        if (from.type.isBedrock != to.type.isBedrock) {
+            log("Java 版と統合版の間ではワールドをコピーできないので、新しいワールドで始めます")
+            return
+        }
         val target = Profiles.serverDir(ctx, to)
         val name = levelName(ctx, from)
         val dirs = worldDirs(ctx, from)
@@ -327,7 +337,7 @@ object Backup {
             File(target, d.name + "/session.lock").delete()
         }
         if (from.type == ServerType.PAPER && to.type != ServerType.PAPER) fromPaperLayout(File(target, name), log)
-        ServerProps(File(target, "server.properties")).apply { this["level-name"] = name; save() }
+        if (!to.type.isBedrock) ServerProps(File(target, "server.properties")).apply { this["level-name"] = name; save() }
         log("「${from.name}」のワールドをコピーしました")
     }
 

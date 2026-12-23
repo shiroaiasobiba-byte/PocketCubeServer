@@ -61,7 +61,7 @@ object Stability {
     const val LOW_MEMORY_TITLE = "スマホのメモリが足りなくなっています"
     const val LOW_MEMORY_BODY = "このままだとサーバーが止められることがあります。ほかのアプリを閉じるか、設定でメモリ上限を下げてください。"
     const val NEAR_LIMIT_TITLE = "サーバーのメモリが上限に近づいています"
-    const val NEAR_LIMIT_BODY = "重くなったり落ちたりするときは、設定でメモリ上限を上げるか、MOD を減らしてください。"
+    const val NEAR_LIMIT_BODY = "重くなったり落ちたりするときは、設定でメモリ上限を上げるか、MOD やプラグインを減らしてください。"
 
     // ---- Android に止められたとき ----
 

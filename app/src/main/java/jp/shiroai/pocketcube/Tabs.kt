@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import org.json.JSONArray
 import java.io.File
@@ -22,12 +23,19 @@ import java.util.zip.ZipFile
 
 class PlayersTab(main: MainScreen, p: Profile) : Tab(main, p) {
 
+    private val bedrock get() = p.type.isBedrock
+    private fun validName(n: String) = if (bedrock) isBedrockName(n) else isPlayerName(n)
+
     private fun names(file: String): List<String> = try {
         val f = File(Profiles.serverDir(act, p), file)
-        if (!f.isFile) emptyList() else {
+        if (!f.isFile) emptyList()
+        else if (file.endsWith(".txt")) {
+            // PowerNukkitX の white-list.txt・ops.txt は1行に1人
+            f.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") && isBedrockName(it) }
+        } else {
             val a = JSONArray(f.readText())
             // 手で書き換えられたファイルに変な名前があっても、コマンドに混ぜないよう弾く
-            (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("name")?.takeIf { n -> isPlayerName(n) } }
+            (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("name")?.takeIf { n -> validName(n) } }
         }
     } catch (e: Exception) { emptyList() }
 
@@ -38,14 +46,16 @@ class PlayersTab(main: MainScreen, p: Profile) : Tab(main, p) {
      * （改行などが混ざると別のコマンドとして実行されてしまうため）。
      */
     private fun player(verb: String, name: String) {
-        if (!isPlayerName(name)) { act.toast("この名前では操作できません"); return }
+        if (!validName(name)) { act.toast("この名前では操作できません"); return }
         if (!live) { act.toast("サーバーが動いているときにできます"); return }
-        sendAndRefresh("$verb $name")
+        sendAndRefresh("$verb ${commandName(name)}")
     }
 
     private fun askName(title: String, onOk: (String) -> Unit) {
-        act.ask(title, "Minecraft のユーザー名") { n ->
-            if (isPlayerName(n)) onOk(n) else act.toast("ユーザー名は英数字と _ だけ、2〜16文字です")
+        act.ask(title, if (bedrock) "ゲーマータグ" else "Minecraft のユーザー名") { n0 ->
+            val n = n0.trim()
+            if (validName(n)) onOk(n)
+            else act.toast(if (bedrock) "ゲーマータグは英数字・_・空白で入れてください" else "ユーザー名は英数字と _ だけ、2〜16文字です")
         }
     }
 
@@ -73,29 +83,42 @@ class PlayersTab(main: MainScreen, p: Profile) : Tab(main, p) {
         add(oc)
 
         // ホワイトリスト
-        add(act.sectionLabel("ホワイトリスト"))
+        add(act.sectionLabel(if (bedrock) "許可リスト（ホワイトリスト）" else "ホワイトリスト"))
         val props = ServerProps.of(act, p)
         val wc = act.card(4).apply { setPadding(act.dp(16), act.dp(4), act.dp(16), act.dp(4)) }
-        wc.add(act.switchRow("ホワイトリストを使う", "オンにすると、リストにいる人だけが入れます。外に公開するときはオンがおすすめです", props["white-list"] == "true") { on ->
+        if (bedrock) {
+            // PowerNukkitX はオン・オフを pnx.yml の settings.allowList に持つ。
+            // 動いているときは allowlist on/off（PowerNukkitX がファイルにも書く）、止まっているときはファイルを直接書く
+            val doc = PnxConfig.open(act, p)
+            val on0 = doc[PnxConfig.ALLOW_LIST[0], PnxConfig.ALLOW_LIST[1]] == "true"
+            wc.add(act.switchRow("許可リストを使う", "オンにすると、リストにいる人だけが入れます。外に公開するときはオンがおすすめです", on0) { on ->
+                if (live) sendAndRefresh(if (on) "allowlist on" else "allowlist off")
+                else {
+                    val d = PnxConfig.open(act, p)
+                    if (d.set(PnxConfig.ALLOW_LIST, on.toString())) d.save()
+                    else act.toast("一度サーバーを起動してから変えてください")
+                }
+            })
+        } else wc.add(act.switchRow("ホワイトリストを使う", "オンにすると、リストにいる人だけが入れます。外に公開するときはオンがおすすめです", props["white-list"] == "true") { on ->
             props["white-list"] = on.toString()
             // オンにしたとき、リストにいない人が入ったままにならないようにする
             if (on) props["enforce-whitelist"] = "true"
             props.save()
             if (live) ServerManager.sendCommand(if (on) "whitelist on" else "whitelist off")
         })
-        val wl = names("whitelist.json")
+        val wl = names(if (bedrock) "white-list.txt" else "whitelist.json")
         for (n in wl) {
             wc.add(act.divider())
-            wc.add(act.valueRow(n, "外す") { player("whitelist remove", n) })
+            wc.add(act.valueRow(n, "外す") { player(if (bedrock) "allowlist remove" else "whitelist remove", n) })
         }
         add(wc)
-        add(act.button("ホワイトリストに追加", BtnStyle.TEXT) {
+        add(act.button(if (bedrock) "許可リストに追加" else "ホワイトリストに追加", BtnStyle.TEXT) {
             if (!live) act.toast("サーバーが動いているときに追加できます")
-            else askName("ホワイトリストに追加") { player("whitelist add", it) }
+            else askName(if (bedrock) "許可リストに追加（ゲーマータグ）" else "ホワイトリストに追加") { player(if (bedrock) "allowlist add" else "whitelist add", it) }
         }, lp(ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // OP
-        val ops = names("ops.json")
+        val ops = names(if (bedrock) "ops.txt" else "ops.json")
         add(act.sectionLabel("OP（管理者）"))
         val opc = act.card(4).apply { setPadding(act.dp(16), act.dp(4), act.dp(16), act.dp(4)) }
         if (ops.isEmpty()) opc.add(act.text("まだいません", 13f, C.TEXT2).apply { setPadding(0, act.dp(12), 0, act.dp(12)) })
@@ -230,6 +253,7 @@ class ModsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         gap(12)
         val tip = when (p.type) {
             ServerType.PAPER -> "Paper のプラグイン（.jar）を、Minecraft ${p.mc} に合うものから選んでください。"
+            ServerType.PNX -> "PowerNukkitX のプラグイン（.jar）を入れられます。Paper や Nukkit-MOT 用のプラグインは動かないことが多いので、PowerNukkitX の Plugin Hub などで「PowerNukkitX」用と書かれたものを選んでください。"
             ServerType.FABRIC, ServerType.QUILT -> "Modrinth や CurseForge で「${if (p.type == ServerType.QUILT) "Quilt か Fabric" else "Fabric"}」と「${p.mc}」に合うファイルを選んでください。多くの MOD は Fabric API も必要です。サーバーに入れるのは、サーバーでも動く MOD だけです。"
             else -> "Modrinth や CurseForge で「${p.type.label}」と「${p.mc}」に合うファイルを選んでください。サーバーに入れるのは、サーバーでも動く MOD だけです（見た目だけの MOD はスマホ側には要りません）。"
         }
@@ -278,6 +302,7 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
     companion object {
         const val REQ_LOG = 43
         const val REQ_IMPORT = 44
+        const val REQ_EXPORT = 45
         /** Android 12L〜13 の「子プロセスを止める仕組み」を切る。戻すときは false を true に */
         private const val PHANTOM_CMD = "adb shell \"settings put global settings_enable_monitor_phantom_procs false\""
     }
@@ -325,45 +350,95 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
             })
         }
         mc.add(seek, lp().margins(act, t = 8))
-        mc.add(act.text("次に起動したときから変わります。多すぎるとスマホ全体が重くなるので、MOD が少なければ 3〜4 GB で十分です。", 12f, C.TEXT3), lp().margins(act, t = 6))
+        mc.add(act.text(if (p.type.isBedrock) "次に起動したときから変わります。多すぎるとスマホ全体が重くなります。統合版（PowerNukkitX）は MOD を読まないぶん軽いので、数人なら 2〜3 GB から試してみてください。"
+            else "次に起動したときから変わります。多すぎるとスマホ全体が重くなるので、MOD が少なければ 3〜4 GB で十分です。", 12f, C.TEXT3), lp().margins(act, t = 6))
         add(mc)
 
-        // server.properties
-        add(act.sectionLabel("サーバーの設定（server.properties）"))
-        val props = ServerProps.of(act, p)
-        val pc = pad(act.card(4))
-        val diffs = listOf("peaceful" to "ピースフル", "easy" to "イージー", "normal" to "ノーマル", "hard" to "ハード")
-        val modes = listOf("survival" to "サバイバル", "creative" to "クリエイティブ", "adventure" to "アドベンチャー", "spectator" to "スペクテイター")
-        fun jp(list: List<Pair<String, String>>, v: String?) = list.firstOrNull { it.first == v }?.second ?: (v ?: "既定")
-        pc.add(act.valueRow("難易度", jp(diffs, props["difficulty"] ?: "easy")) {
-            act.choose("難易度", diffs.map { it.second }) { i -> props["difficulty"] = diffs[i].first; props.save(); changed(); rebuild() }
-        })
-        pc.add(act.divider())
-        pc.add(act.valueRow("ゲームモード", jp(modes, props["gamemode"] ?: "survival")) {
-            act.choose("ゲームモード", modes.map { it.second }) { i -> props["gamemode"] = modes[i].first; props.save(); changed(); rebuild() }
-        })
-        pc.add(act.divider())
-        pc.add(act.valueRow("最大人数", props["max-players"] ?: "20") {
-            act.ask("最大人数", "人数", props["max-players"] ?: "20", number = true) { v ->
-                val n = v.toIntOrNull()
-                if (n != null && n in 1..100) { props["max-players"] = n.toString(); props.save(); changed(); rebuild() }
-                else act.toast("1〜100 で入れてください")
+        if (p.type.isBedrock) {
+            // 統合版（PowerNukkitX）の設定は pnx.yml。最初の起動で作られる
+            add(act.sectionLabel("サーバーの設定（pnx.yml）"))
+            val pc = pad(act.card(4))
+            val yml = PnxConfig.file(act, p)
+            if (!yml.isFile) {
+                pc.add(act.text("一度サーバーを起動すると、設定のファイル（pnx.yml）ができて、ここから変えられます。", 13f, C.TEXT2).apply { setPadding(0, act.dp(12), 0, act.dp(12)) })
+            } else {
+                val d = PnxConfig.open(act, p)
+                fun save(path: List<String>, raw: String) {
+                    val doc = PnxConfig.open(act, p)
+                    if (doc.set(path, raw)) { doc.save(); changed(); rebuild() } else act.toast("pnx.yml にこの項目が見つかりませんでした。「ファイルを直接編集」から変えてください")
+                }
+                // PowerNukkitX は数字で持つ（0 から順に）
+                val diffs = listOf("ピースフル", "イージー", "ノーマル", "ハード")
+                val modes = listOf("サバイバル", "クリエイティブ", "アドベンチャー", "スペクテイター")
+                fun pick(list: List<String>, v: String?) = v?.toIntOrNull()?.let { list.getOrNull(it) } ?: (v ?: "既定")
+                pc.add(act.valueRow("難易度", pick(diffs, d[PnxConfig.DIFFICULTY[0], PnxConfig.DIFFICULTY[1]] ?: "1")) {
+                    act.choose("難易度", diffs) { i -> save(PnxConfig.DIFFICULTY, i.toString()) }
+                })
+                pc.add(act.divider())
+                pc.add(act.valueRow("ゲームモード", pick(modes, d[PnxConfig.GAMEMODE[0], PnxConfig.GAMEMODE[1]] ?: "0"), "新しく入った人のゲームモード") {
+                    act.choose("ゲームモード", modes) { i -> save(PnxConfig.GAMEMODE, i.toString()) }
+                })
+                pc.add(act.divider())
+                val maxP = d[PnxConfig.MAX_PLAYERS[0], PnxConfig.MAX_PLAYERS[1]] ?: "20"
+                pc.add(act.valueRow("最大人数", maxP) {
+                    act.ask("最大人数", "人数", maxP, number = true) { v ->
+                        val n = v.toIntOrNull()
+                        if (n != null && n in 1..100) save(PnxConfig.MAX_PLAYERS, n.toString()) else act.toast("1〜100 で入れてください")
+                    }
+                })
+                pc.add(act.divider())
+                pc.add(act.switchRow("PvP", "プレイヤー同士で攻撃できる", (d[PnxConfig.PVP[0], PnxConfig.PVP[1]] ?: "true") == "true") { on ->
+                    val doc = PnxConfig.open(act, p)
+                    if (doc.set(PnxConfig.PVP, on.toString())) { doc.save(); changed() }
+                })
+                pc.add(act.divider())
+                val motd = d[PnxConfig.MOTD[0], PnxConfig.MOTD[1]] ?: ""
+                pc.add(act.valueRow("サーバーの名前", motd.ifEmpty { "PowerNukkitX Server" }, "統合版のサーバー一覧に出る名前") {
+                    act.ask("サーバーの名前", "名前", motd) { v -> save(PnxConfig.MOTD, PnxConfig.quote(v)) }
+                })
+                pc.add(act.divider())
+                pc.add(act.valueRow("ファイルを直接編集", "開く", "そのほかの設定（ポートなど）") { editProps() })
             }
-        })
-        pc.add(act.divider())
-        pc.add(act.switchRow("PvP", "プレイヤー同士で攻撃できる", (props["pvp"] ?: "true") == "true") { on ->
-            props["pvp"] = on.toString(); props.save(); changed()
-        })
-        pc.add(act.divider())
-        val motd = propUnescape(props["motd"] ?: "")
-        pc.add(act.valueRow("サーバーの説明", motd.ifEmpty { "A Minecraft Server" }, "サーバー一覧に出る文") {
-            act.ask("サーバーの説明", "説明", motd) { v ->
-                props["motd"] = propEscape(v.replace(Regex("[\\r\\n]"), " ")); props.save(); changed(); rebuild()
-            }
-        })
-        pc.add(act.divider())
-        pc.add(act.valueRow("ファイルを直接編集", "開く") { editProps() })
-        add(pc)
+            add(pc)
+            add(act.text("ポートを 19132 から変えると、アプリに出るアドレスと合わなくなります。ゲームのデータ用の UDP ポート（udpPort）は、アプリが ${p.type.bedrockUdpPort} にそろえます。", 12f, C.TEXT3), lp().margins(act, t = 6))
+        } else {
+            // server.properties
+            add(act.sectionLabel("サーバーの設定（server.properties）"))
+            val props = ServerProps.of(act, p)
+            val pc = pad(act.card(4))
+            val diffs = listOf("peaceful" to "ピースフル", "easy" to "イージー", "normal" to "ノーマル", "hard" to "ハード")
+            val modes = listOf("survival" to "サバイバル", "creative" to "クリエイティブ", "adventure" to "アドベンチャー", "spectator" to "スペクテイター")
+            fun jp(list: List<Pair<String, String>>, v: String?) = list.firstOrNull { it.first == v }?.second ?: (v ?: "既定")
+            pc.add(act.valueRow("難易度", jp(diffs, props["difficulty"] ?: "easy")) {
+                act.choose("難易度", diffs.map { it.second }) { i -> props["difficulty"] = diffs[i].first; props.save(); changed(); rebuild() }
+            })
+            pc.add(act.divider())
+            pc.add(act.valueRow("ゲームモード", jp(modes, props["gamemode"] ?: "survival")) {
+                act.choose("ゲームモード", modes.map { it.second }) { i -> props["gamemode"] = modes[i].first; props.save(); changed(); rebuild() }
+            })
+            pc.add(act.divider())
+            pc.add(act.valueRow("最大人数", props["max-players"] ?: "20") {
+                act.ask("最大人数", "人数", props["max-players"] ?: "20", number = true) { v ->
+                    val n = v.toIntOrNull()
+                    if (n != null && n in 1..100) { props["max-players"] = n.toString(); props.save(); changed(); rebuild() }
+                    else act.toast("1〜100 で入れてください")
+                }
+            })
+            pc.add(act.divider())
+            pc.add(act.switchRow("PvP", "プレイヤー同士で攻撃できる", (props["pvp"] ?: "true") == "true") { on ->
+                props["pvp"] = on.toString(); props.save(); changed()
+            })
+            pc.add(act.divider())
+            val motd = propUnescape(props["motd"] ?: "")
+            pc.add(act.valueRow("サーバーの説明", motd.ifEmpty { "A Minecraft Server" }, "サーバー一覧に出る文") {
+                act.ask("サーバーの説明", "説明", motd) { v ->
+                    props["motd"] = propEscape(v.replace(Regex("[\\r\\n]"), " ")); props.save(); changed(); rebuild()
+                }
+            })
+            pc.add(act.divider())
+            pc.add(act.valueRow("ファイルを直接編集", "開く") { editProps() })
+            add(pc)
+        }
         if (!idleHere) add(act.text("変更は、サーバーを再起動すると反映されます。", 12f, C.TEXT3), lp().margins(act, t = 6))
 
         // 外部公開
@@ -387,6 +462,8 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         })
         bc.add(act.divider())
         bc.add(act.valueRow("バックアップから戻す", "選ぶ", "サーバーを止めているときだけ") { restore(items) })
+        bc.add(act.divider())
+        bc.add(act.valueRow("バックアップを書き出す", "選ぶ", "ダウンロードなど、アプリの外に保存します。アプリを消すとアプリの中のバックアップも消えます") { pickExport(items) })
         bc.add(act.divider())
         bc.add(act.valueRow("ほかの場所から取り込む", "選ぶ", "前のアプリのバックアップや、ワールドの zip") { pickImport() })
         add(bc)
@@ -439,7 +516,10 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
             try { act.startActivityForResult(i, REQ_LOG) } catch (e: Exception) { act.toast("保存の画面を開けませんでした") }
         })
         hc.add(act.divider())
-        hc.add(act.valueRow("クラッシュレポート", "見る", "置き場所: profiles/${p.id}/server/crash-reports/") {
+        if (p.type.isBedrock) {
+            // PowerNukkitX はクラッシュレポートを作らず、logs/server.log に書く
+            hc.add(act.valueRow("サーバーのログ", "見る", "置き場所: profiles/${p.id}/server/logs/server.log") { Crash.open(act, p, null) })
+        } else hc.add(act.valueRow("クラッシュレポート", "見る", "置き場所: profiles/${p.id}/server/crash-reports/") {
             val list = Crash.reports(act, p)
             if (list.isEmpty()) { act.toast("まだクラッシュレポートはありません"); return@valueRow }
             act.choose("クラッシュレポート", list.map { "${formatDate(it.lastModified())}  ${it.name}" }) { i -> act.push(CrashReportScreen(act, p, list[i])) }
@@ -464,6 +544,8 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         ac.add(act.divider())
         ac.add(act.valueRow("Minecraft の利用規約（EULA）", "開く") { act.openUrl("https://aka.ms/MinecraftEULA") })
         ac.add(act.divider())
+        ac.add(act.valueRow("PowerNukkitX（統合版のサーバー）", "開く", "LGPL v3。このアプリとは別のプロジェクトです") { act.openUrl(Catalog.PNX_SITE_URL) })
+        ac.add(act.divider())
         ac.add(act.valueRow("オープンソースライセンス", "見る") { licenses() })
         add(ac)
     }
@@ -473,7 +555,7 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
     }
 
     private fun editProps() {
-        val f = File(Profiles.serverDir(act, p), "server.properties")
+        val f = File(Profiles.serverDir(act, p), p.type.configFile)
         val e = EditText(act).apply {
             setText(if (f.isFile) f.readText() else "")
             setTextColor(C.TEXT)
@@ -487,7 +569,7 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         }
         val box = act.vbox(16, 8).apply { add(e) }
         AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("server.properties")
+            .setTitle(p.type.configFile)
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 f.parentFile?.mkdirs(); f.writeText(e.text.toString()); changed(); rebuild()
@@ -520,15 +602,63 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         }
     }
 
+    // ---- バックアップをアプリの外に書き出す ----
+
+    /** 書き出すバックアップ（ファイルの保存先を選ぶ画面から戻るまで覚えておく） */
+    private var exporting: Backup.Item? = null
+
+    private fun pickExport(items: List<Backup.Item>) {
+        if (items.isEmpty()) { act.toast("バックアップがまだありません。先に「今すぐバックアップ」で作ってください"); return }
+        act.choose("どのバックアップを書き出しますか？", items.map { "${formatDate(it.time)}（${formatBytes(it.size)}）" }) { i ->
+            val item = items[i]
+            exporting = item
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+                putExtra(Intent.EXTRA_TITLE, "pocketcube-${p.name}-${item.file.name}".replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+            }
+            try { act.startActivityForResult(intent, REQ_EXPORT) } catch (e: Exception) { act.toast("保存の画面を開けませんでした") }
+        }
+    }
+
+    private fun exportTo(uri: Uri) {
+        val item = exporting ?: return
+        exporting = null
+        act.toast("書き出しています…")
+        bg({
+            act.contentResolver.openOutputStream(uri)?.use { out -> item.file.inputStream().use { it.copyTo(out) } }
+                ?: throw IllegalStateException("書き込めませんでした")
+        }) { r -> act.toast(if (r.isSuccess) "書き出しました。新しい端末やアプリでは「ほかの場所から取り込む」で戻せます" else "書き出せませんでした: ${r.exceptionOrNull()?.message}") }
+    }
+
     private fun licenses() {
-        val msg = "OpenJDK（Termux のパッケージ）\nGPLv2 + Classpath Exception\n\n" +
+        val msg = "このアプリ\nMIT License\n\n" +
+            "Kotlin 標準ライブラリ\nApache License 2.0\n\n" +
             "XZ for Java\n0BSD（パブリックドメイン）\n\n" +
-            "playit agent（playit-cloud/playit-agent）\nBSD-2-Clause\n\n" +
-            "Minecraft のサーバー本体・Forge・NeoForge・Fabric・Quilt・Paper は、アプリには入っていません。起動するときにそれぞれの配布元から取得し、それぞれのライセンスに従います。\n\n" +
-            "このアプリ\nMIT License"
-        AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            "統合版の通信の部品（APK に同梱）\nlibdatachannel-java（MIT）、libdatachannel・libjuice（MPL-2.0）、usrsctp・libsrtp（BSD-3-Clause）、plog・nlohmann/json（MIT）、Mbed TLS（Apache-2.0）\n\n" +
+            "OpenJDK（Termux のパッケージ、使うときにダウンロード）\nGPLv2 + Classpath Exception\n\n" +
+            "playit agent（playit-cloud/playit-agent、使うときにダウンロード）\nBSD-2-Clause\n\n" +
+            "PowerNukkitX（統合版のサーバー、使うときにダウンロード）\nLGPL-3.0\n\n" +
+            "Minecraft のサーバー本体・Forge・NeoForge・Fabric・Quilt・Paper も、アプリには入っていません。起動するときにそれぞれの配布元から取得し、それぞれのライセンスに従います。"
+        val b = AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("オープンソースライセンス")
             .setMessage(msg)
+            .setPositiveButton("閉じる", null)
+        // 同梱の部品のライセンスの全文（scripts/collect-native-licenses.sh が assets/licenses に入れる）
+        val files = try { act.assets.list("licenses")?.toList().orEmpty() } catch (e: Exception) { emptyList() }
+        if (files.isNotEmpty()) b.setNeutralButton("全文を見る") { _, _ -> licenseTexts(files) }
+        b.show()
+    }
+
+    private fun licenseTexts(files: List<String>) {
+        val text = files.sorted().joinToString("\n\n") { name ->
+            val body = try { act.assets.open("licenses/$name").use { it.readBytes().toString(Charsets.UTF_8) } } catch (e: Exception) { "（読めませんでした）" }
+            "==== ${name.removeSuffix(".txt")} ====\n\n$body"
+        }
+        val tv = act.mono(text, 10.5f).apply { setTextIsSelectable(true); setPadding(act.dp(16), act.dp(8), act.dp(16), act.dp(8)) }
+        AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("ライセンスの全文")
+            .setView(ScrollView(act).apply { addView(tv) })
             .setPositiveButton("閉じる", null)
             .show()
     }
@@ -550,7 +680,8 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         act.confirm(
             "このワールドに取り込みますか？",
             "「${p.name}」の今のワールドを、選んだ zip の中身に置き換えます。置き換える前に、今の状態のバックアップを作ります。\n\n" +
-                "ワールドを作った Minecraft のバージョンが ${p.mc} より新しいと、開けないことがあります。",
+                if (p.type.isBedrock) "統合版のワールドは、このアプリで作った統合版のワールドのバックアップ（worlds/ が入った zip）だけ取り込めます。"
+                else "ワールドを作った Minecraft のバージョンが ${p.mc} より新しいと、開けないことがあります。",
             "取り込む", danger = true,
         ) {
             act.toast("取り込んでいます…")
@@ -601,7 +732,7 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
                 btn("連携をやめる", BtnStyle.TEXT) { PlayitManager.cancelClaim() }
             }
             PlayitManager.Phase.READY, PlayitManager.Phase.RUNNING -> {
-                val pub = PlayitManager.publicAddress()
+                val pub = PlayitManager.publicAddress(p.type.isBedrock)
                 if (pub != null) {
                     val row = act.hbox()
                     row.addView(act.text(pub, 16f, bold = true).apply { setTextIsSelectable(true) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -613,8 +744,19 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
                 c.add(act.switchRow("サーバーの起動と一緒に公開する", null, PlayitManager.autoStart(act)) { PlayitManager.setAutoStart(act, it) })
                 if (phase == PlayitManager.Phase.RUNNING) btn("公開を止める", BtnStyle.SECONDARY) { PlayitManager.stop(); rebuild() }
                 else btn("今すぐ公開を始める", BtnStyle.SECONDARY) { PlayitManager.start(act.applicationContext); rebuild() }
-                line("アドレスが出ないときは、playit.gg のページで「Add Tunnel」→「Minecraft Java」を選び、ローカルのポートを 25565 にしてトンネルを作ってください。")
-                line("外に公開するときは、プレイヤーのタブでホワイトリストをオンにするのがおすすめです。")
+                if (p.type.isBedrock) {
+                    // 統合版 26.60 からは NetherNet: 手続きは TCP、ゲームのデータは UDP。トンネルが2本いる
+                    if (phase == PlayitManager.Phase.RUNNING) {
+                        val udp = PlayitManager.bedrockUdpTunnel(act)
+                        line("TCP（友だちが入れるアドレス）: ${pub ?: "まだありません"}")
+                        line("UDP（ゲームのデータ用）: ${udp?.address ?: "まだありません"}")
+                    }
+                    line("統合版（26.60 以降）は NetherNet という方式でつながるので、playit.gg のページの「Add Tunnel」でトンネルを2本作ります。")
+                    line("1. 種類「TCP」、ローカルのポート 19132。友だちが「サーバーを追加」に入れるのは、このトンネルのアドレスです。")
+                    line("2. 種類「UDP」、ローカルのポート ${p.type.bedrockUdpPort}。ゲームのデータが通ります。このアドレスは、起動のときにアプリが pnx.yml に書き込みます。")
+                    line("種類「Minecraft Bedrock」のトンネルは前の方式（RakNet）用なので、今の統合版では使えません。トンネルを作ったり変えたりしたら、サーバーを再起動してください。")
+                } else line("アドレスが出ないときは、playit.gg のページで「Add Tunnel」→「Minecraft Java」を選び、ローカルのポートを 25565 にしてトンネルを作ってください。")
+                line(if (p.type.isBedrock) "外に公開するときは、プレイヤーのタブで許可リストをオンにするのがおすすめです。" else "外に公開するときは、プレイヤーのタブでホワイトリストをオンにするのがおすすめです。")
                 btn("連携を解除", BtnStyle.DANGER) {
                     act.confirm("連携を解除しますか？", "この端末に保存した鍵を消します。playit.gg のページに残ったエージェントは、そちらで削除できます。", "解除する", danger = true) {
                         PlayitManager.forget(act.applicationContext); rebuild()
@@ -641,6 +783,7 @@ class SettingsTab(main: MainScreen, p: Profile) : Tab(main, p) {
         when (requestCode) {
             REQ_LOG -> saveLog(uri)
             REQ_IMPORT -> confirmImport(uri)
+            REQ_EXPORT -> exportTo(uri)
         }
     }
 
@@ -712,7 +855,7 @@ object WorldImport {
             val zip = openZip(tmp)
             zip.use { z ->
                 val names = z.entries().asSequence().map { it.name.replace('\\', '/') }.toList()
-                val plan = plan(names, Backup.levelName(ctx, p))
+                val plan = if (p.type.isBedrock) planBedrock(names) else plan(names, Backup.levelName(ctx, p))
                 // 空き容量の確認（書いてある大きさの合計 + 少し余裕）
                 val need = z.entries().asSequence().filter { plan.target(it.name.replace('\\', '/')) != null }.sumOf { maxOf(it.size, 0L) }
                 if (need > 0 && sd.usableSpace < need + 200_000_000L) throw IllegalStateException("空き容量が足りません（約${formatBytes(need)}必要）")
@@ -733,7 +876,9 @@ object WorldImport {
                     z.getInputStream(e).use { input -> f.outputStream().use { input.copyTo(it) } }
                     count++
                 }
-                if (!File(staging, plan.level + "/level.dat").isFile) throw IllegalStateException("level.dat を取り出せませんでした")
+                val ok = if (p.type.isBedrock) File(staging, "worlds").listFiles()?.any { File(it, "level.dat").isFile } == true
+                    else File(staging, plan.level + "/level.dat").isFile
+                if (!ok) throw IllegalStateException("level.dat を取り出せませんでした")
 
                 // ここまでうまくいったら入れ替える
                 Backup.worldDirs(ctx, p).forEach { it.deleteRecursively() }
@@ -765,6 +910,20 @@ object WorldImport {
             }
             return null
         }
+    }
+
+    /**
+     * 統合版（PowerNukkitX）: このアプリの統合版のバックアップ（worlds/<名前>/level.dat …）だけ受け付ける。
+     * 統合版の本体で書き出した .mcworld などは、PowerNukkitX で開けるか確かめていないので、まだ受け付けない。
+     */
+    fun planBedrock(names: List<String>): Plan {
+        val ok = names.any { Regex("^worlds/[^/]+/level\\.dat$").matches(it) }
+        if (!ok) {
+            if (names.any { it.endsWith("level.dat") } && names.any { it.contains("region/") })
+                throw IllegalStateException("Java版のワールドのようです。統合版のワールドには取り込めません")
+            throw IllegalStateException("このアプリで作った統合版のワールドのバックアップ（worlds/ が入った zip）を選んでください")
+        }
+        return Plan("worlds", listOf("worlds/" to "worlds"))
     }
 
     fun plan(names: List<String>, level: String): Plan {

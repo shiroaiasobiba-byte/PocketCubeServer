@@ -22,11 +22,24 @@ enum class ServerType(
     NEOFORGE("neoforge", "NeoForge", "Forgeから分かれたローダー。主に1.20.2以降", "mods", "MOD"),
     FABRIC("fabric", "Fabric", "軽い。新しいバージョンへの対応が早い", "mods", "MOD"),
     QUILT("quilt", "Quilt", "Fabric向けのMODもだいたい動く", "mods", "MOD"),
-    PAPER("paper", "Paper", "MODではなくプラグインを入れる", "plugins", "プラグイン");
+    PAPER("paper", "Paper", "MODではなくプラグインを入れる", "plugins", "プラグイン"),
+    /** 統合版（Bedrock）のサーバー。Java で動くが、入れるのは統合版のプレイヤーだけ */
+    PNX("pnx", "PowerNukkitX", "統合版（スマホ・Switch・Windows版など）から入れる。Java版からは入れない", "plugins", "プラグイン");
 
     /** ローダー自体のバージョンを選ぶ種類か（バニラ以外） */
     val hasLoaderVersion get() = this != VANILLA
     val loaderWord get() = if (this == PAPER) "ビルド" else "$label のバージョン"
+
+    /** 統合版のサーバーか（ポート・ワールドの形・コマンドが Java 版と違う） */
+    val isBedrock get() = this == PNX
+    /** 遊ぶ側のゲームの呼び方（バージョンの一覧などに出す） */
+    val gameWord get() = if (isBedrock) "統合版" else "Minecraft"
+    /** サーバーの待ち受けポート（統合版の NetherNet は、このポートの TCP で接続の手続きをする） */
+    val defaultPort get() = if (isBedrock) 19132 else 25565
+    /** サーバーの設定ファイル */
+    val configFile get() = if (isBedrock) "pnx.yml" else "server.properties"
+    /** 統合版の NetherNet で、ゲームのデータ（WebRTC）を流す UDP ポート。アプリが pnx.yml に固定で書く */
+    val bedrockUdpPort get() = 19133
 
     companion object {
         fun of(id: String?): ServerType = values().firstOrNull { it.id == id } ?: FORGE
@@ -41,7 +54,7 @@ object Catalog {
 
     /** 公開するリポジトリの URL（Paper の配布元は User-Agent に連絡先を書くよう求めている） */
     const val REPO_URL = "https://github.com/shiroaiasobiba-byte/PocketCubeServer"
-    const val USER_AGENT = "PocketCubeServer/1.0.1 (+$REPO_URL)"
+    const val USER_AGENT = "PocketCubeServer/1.1.0 (+$REPO_URL)"
 
     private const val MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
     private const val FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge"
@@ -51,6 +64,10 @@ object Catalog {
     private const val QUILT_META = "https://meta.quiltmc.org/v3"
     const val QUILT_INSTALLER = "https://quiltmc.org/api/v1/download-latest-installer/java-universal"
     private const val PAPER_FILL = "https://fill.papermc.io/v3/projects/paper"
+    /** PowerNukkitX の公式リリース（GitHub の公開 API。ログインは要らない。1時間に60回まで） */
+    private const val PNX_RELEASES = "https://api.github.com/repos/PowerNukkitX/PowerNukkitX/releases?per_page=40"
+    const val PNX_LICENSE_URL = "https://www.gnu.org/licenses/lgpl-3.0.html"
+    const val PNX_SITE_URL = "https://github.com/PowerNukkitX/PowerNukkitX"
 
     /** Termux にある Java（17 は動作確認済み。21・25 は同じ作りのパッケージだがまだ試していない） */
     val TESTED_JAVA = setOf(17)
@@ -73,6 +90,9 @@ object Catalog {
     fun isSupported(mc: String): Boolean = compare(mc, "1.18") >= 0 && isRelease(mc)
 
     fun isRelease(v: String): Boolean = Regex("^\\d+(\\.\\d+){1,2}$").matches(v)
+
+    /** その種類・バージョンに必要な Java（PowerNukkitX は 21。新しい版が 25 を要るときは、入れたあとに jar を見て上げる） */
+    fun javaFor(type: ServerType, mc: String): Int = if (type.isBedrock) 21 else javaFor(mc)
 
     /** そのバージョンに必要な Java */
     fun javaFor(mc: String): Int = when {
@@ -101,6 +121,7 @@ object Catalog {
             ServerType.QUILT -> stableVersions(getJsonArray("$QUILT_META/versions/game"))
             ServerType.FORGE -> mavenVersions("$FORGE_MAVEN/maven-metadata.xml").map { it.substringBefore('-') }
             ServerType.NEOFORGE -> mavenVersions("$NEO_MAVEN/maven-metadata.xml").filter { !isNeoPreview(it) }.mapNotNull { neoToMc(it) }
+            ServerType.PNX -> pnxReleases().map { it.mc }
         }
         return list.filter { isSupported(it) }.distinct().sortedWith { a, b -> compare(b, a) }
     }
@@ -145,7 +166,60 @@ object Catalog {
                 .maxByOrNull { it.optInt("id") }?.get("id")?.toString()
             Loaders(ids, stable ?: ids.firstOrNull())
         }
+        ServerType.PNX -> {
+            val vs = pnxReleases().filter { it.mc == mc }.map { it.tag }
+            Loaders(vs, vs.firstOrNull())
+        }
     }
+
+    // ---- PowerNukkitX（統合版） ----
+
+    /** PowerNukkitX の正式リリース1つ。mc は対応している統合版のバージョン */
+    data class PnxRelease(val tag: String, val mc: String, val url: String, val sha256: String?, val size: Long)
+
+    @Volatile private var pnxCache: Pair<Long, List<PnxRelease>>? = null
+
+    /**
+     * 正式リリース（nightly・snapshot・プレリリースは除く）を新しい順に。
+     * 対応する統合版のバージョンは、リリースの説明文の「Minecraft ... 1.26.70」のような所から読む。
+     * 読めなかったリリースは出さない（どのバージョンで入れるのか言えないため）。
+     */
+    fun pnxReleases(): List<PnxRelease> {
+        pnxCache?.let { (t, list) -> if (System.currentTimeMillis() - t < 10 * 60_000) return list }
+        val arr = getJsonArray(PNX_RELEASES)
+        val list = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
+            .filter { Regex("^v?\\d+\\.\\d+\\.\\d+$").matches(it.optString("tag_name")) }
+            .mapNotNull { r ->
+                val tag = r.getString("tag_name").removePrefix("v")
+                val mc = pnxMcVersion(r.optString("name") + "\n" + r.optString("body")) ?: return@mapNotNull null
+                val assets = r.optJSONArray("assets") ?: return@mapNotNull null
+                val jars = (0 until assets.length()).map { assets.getJSONObject(it) }
+                    .filter { it.optString("name").endsWith(".jar") && !it.optString("name").contains("sources") && !it.optString("name").contains("javadoc") }
+                val a = jars.firstOrNull { it.optString("name").equals("powernukkitx.jar", true) } ?: jars.firstOrNull() ?: return@mapNotNull null
+                val sha = a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+                PnxRelease(tag, mc, a.getString("browser_download_url"), sha, a.optLong("size", -1))
+            }
+            .sortedWith { a, b -> compare(b.tag, a.tag) }
+        pnxCache = System.currentTimeMillis() to list
+        return list
+    }
+
+    /** 説明文から統合版のバージョン（1.26.70 など）を取り出す。いくつかあれば一番新しいもの */
+    fun pnxMcVersion(text: String): String? {
+        val near = Regex("(?i)(minecraft|bedrock|mcbe)[^\\n]{0,60}?(1\\.\\d{2}\\.\\d{1,3})").findAll(text).map { it.groupValues[2] }.toList()
+        val all = near.ifEmpty { Regex("\\b(1\\.2\\d\\.\\d{1,3})\\b").findAll(text).map { it.groupValues[1] }.toList() }
+        return all.maxWithOrNull { a, b -> compare(a, b) }
+    }
+
+    /** 統合版のバージョンの見せ方。1.26.70 → 26.70（ゲームの画面ではこう出る） */
+    fun bedrockLabel(mc: String): String {
+        val k = key(mc)
+        return if (k.size >= 3 && k[0] == 1 && k[1] >= 26) "${k[1]}.${k[2]}" else mc
+    }
+
+    fun pnxDownload(tag: String): PnxRelease =
+        pnxReleases().firstOrNull { it.tag == tag } ?: throw IllegalStateException("PowerNukkitX $tag が見つかりません")
 
     /**
      * NeoForge のバージョンから Minecraft のバージョンを出す。
@@ -218,6 +292,7 @@ object Catalog {
                 is javax.net.ssl.SSLException -> return "安全な接続ができませんでした。端末の日時が合っているか確かめてください。"
                 is HttpError -> return when (c.code) {
                     404 -> "配布元にこのバージョンがありませんでした（404）。"
+                    403 -> if (c.url.contains("api.github.com")) "GitHub への問い合わせが多すぎました（1時間に60回まで）。しばらく待ってからやり直してください。" else "配布元に断られました（403）。"
                     429 -> "配布元が混んでいます（429）。少し待ってからやり直してください。"
                     in 500..599 -> "配布元で問題が起きているようです（${c.code}）。しばらくしてからやり直してください。"
                     else -> "配布元がエラーを返しました（${c.code}）。"
@@ -256,6 +331,7 @@ object Catalog {
             conn.readTimeout = 60_000
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", USER_AGENT)
+            if (u.startsWith("https://api.github.com/")) conn.setRequestProperty("Accept", "application/vnd.github+json")
             val code = conn.responseCode
             if (code in 300..399) {
                 // http→https など、別のホストへの転送もたどる

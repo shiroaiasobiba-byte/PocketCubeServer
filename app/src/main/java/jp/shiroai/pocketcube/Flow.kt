@@ -107,11 +107,11 @@ class SplashScreen(act: MainActivity) : Screen(act) {
 class WelcomeScreen(act: MainActivity) : Screen(act) {
     override fun build(): View {
         val start = act.button("はじめる") { act.push(PickTypeScreen(act, Draft())) }
-        return frame("ようこそ", "スマホでマイクラ（Java版）のサーバーを立てるアプリです。最初に3つだけ決めます。", back = false, bottom = start) {
+        return frame("ようこそ", "スマホでマイクラのサーバー（Java版・統合版）を立てるアプリです。最初に3つだけ決めます。", back = false, bottom = start) {
             val steps = listOf(
-                "遊び方を選ぶ" to "バニラか、MODローダー（Forge・NeoForge・Fabric・Quilt）か、Paper か",
-                "バージョンを選ぶ" to "Minecraft のバージョン。必要な Java はアプリが決めます",
-                "準備する" to "Java とサーバー本体をダウンロードして、EULA を確認します",
+                "遊び方を選ぶ" to "Java版ならバニラ・MODローダー（Forge・NeoForge・Fabric・Quilt）・Paper、統合版なら PowerNukkitX",
+                "バージョンを選ぶ" to "遊ぶ Minecraft のバージョン。サーバーを動かす Java はアプリが決めます",
+                "準備する" to "Java とサーバー本体をダウンロードして、利用規約やライセンスを確認します",
             )
             steps.forEachIndexed { i, (t, s) ->
                 val row = act.hbox().apply { gravity = Gravity.TOP; setPadding(0, act.dp(10), 0, act.dp(10)) }
@@ -246,9 +246,10 @@ class PickTypeScreen(act: MainActivity, private val draft: Draft) : Screen(act) 
         next.setEnabledLook(draft.type != null)
         return frame("どれで遊びますか？", step = "1 / 3", bottom = next) {
             val groups = listOf(
-                "バニラ" to listOf(ServerType.VANILLA),
-                "MODで遊ぶ" to listOf(ServerType.FORGE, ServerType.NEOFORGE, ServerType.FABRIC, ServerType.QUILT),
-                "プラグインで遊ぶ" to listOf(ServerType.PAPER),
+                "Java版・バニラ" to listOf(ServerType.VANILLA),
+                "Java版・MODで遊ぶ" to listOf(ServerType.FORGE, ServerType.NEOFORGE, ServerType.FABRIC, ServerType.QUILT),
+                "Java版・プラグインで遊ぶ" to listOf(ServerType.PAPER),
+                "統合版で遊ぶ（スマホ・Switch など）" to listOf(ServerType.PNX),
             )
             for ((g, types) in groups) {
                 add(act.sectionLabel(g))
@@ -308,7 +309,7 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
         if (draft.mc == v) return
         draft.mc = v
         draft.loader = null
-        if (draft.name.isEmpty() || draft.name.startsWith(type.label)) draft.name = "${type.label} $v"
+        if (draft.name.isEmpty() || draft.name.startsWith(type.label)) draft.name = if (type.isBedrock) "${type.label} ${Catalog.bedrockLabel(v)}" else "${type.label} $v"
         if (type.hasLoaderVersion) loadLoaders(v)
         act.rebuild()
     }
@@ -317,7 +318,9 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
         val ready = draft.mc != null && (!type.hasLoaderVersion || draft.loader != null)
         val next = act.button("次へ") { if (ready) next() }
         next.setEnabledLook(ready)
-        return frame("バージョンを選ぶ", "${type.label} で遊べるバージョンです（1.18 以降）", step = "2 / 3", bottom = next) {
+        val sub = if (type.isBedrock) "統合版のバージョンです。遊ぶ人の統合版と同じものを選んでください（違うと入れません）"
+            else "${type.label} で遊べるバージョンです（1.18 以降）"
+        return frame("バージョンを選ぶ", sub, step = "2 / 3", bottom = next) {
             val vs = versions
             when {
                 loading || (vs == null && error == null) -> add(act.note("一覧を読み込んでいます…"))
@@ -367,14 +370,18 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
         draft.mc?.let { if (it in vs && it !in short) short += it }
         val shown = if (showAll) vs else short
         for (v in shown) {
-            val java = Catalog.javaFor(v)
+            val java = Catalog.javaFor(type, v)
             val sub = if (java in Catalog.TESTED_JAVA) "Java $java" else "Java $java ・ このアプリではまだ試していない Java です"
             val tag = when {
                 v == vs.first() -> "最新"
                 v == "1.20.1" && (type == ServerType.FORGE || type == ServerType.FABRIC) -> "MODが多い"
                 else -> null
             }
-            add(act.choiceCard("Minecraft $v", sub, draft.mc == v, tag) { pick(v) }, lp().margins(act, b = 8))
+            val title = if (type.isBedrock) "統合版 ${Catalog.bedrockLabel(v)}" else "Minecraft $v"
+            add(act.choiceCard(title, sub, draft.mc == v, tag) { pick(v) }, lp().margins(act, b = 8))
+        }
+        if (type.isBedrock) {
+            add(act.text("統合版のバージョンは、ゲームのタイトル画面の右下で確かめられます。PowerNukkitX は統合版の更新から少し遅れて対応するので、最新の統合版にまだ対応していないことがあります。", 12f, C.TEXT3), lp().margins(act, t = 4, b = 8))
         }
         if (!showAll && vs.size > short.size) {
             add(act.button("ほかのバージョンを表示（全${vs.size}個）", BtnStyle.TEXT) { showAll = true; act.rebuild() })
@@ -383,7 +390,8 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
 
     private fun LinearLayout.worldSection() {
         // さっき作った（まだ準備していない）構成は、作り直すときに消すのでコピー元にしない
-        val others = Profiles.all(act).filter { it.id != draft.createdId }
+        // Java 版と統合版はワールドの形が違うので、同じ側のワールドだけコピー元にできる
+        val others = Profiles.all(act).filter { it.id != draft.createdId && it.type.isBedrock == type.isBedrock }
         if (others.isEmpty()) return
         add(act.sectionLabel("ワールド"))
         add(act.choiceCard("新しいワールドを作る", "まっさらなワールドから始めます", draft.copyFrom == null) {
@@ -413,7 +421,7 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
         if (src != null && (src.type != type || src.mc != mc)) {
             val older = Catalog.compare(mc, src.mc) < 0
             val msg = buildString {
-                append("「${src.name}」は ${src.shortDesc} のワールドです。${type.label} $mc で開くと、")
+                append("「${src.name}」は ${src.shortDesc} のワールドです。${type.label} ${if (type.isBedrock) Catalog.bedrockLabel(mc) else mc} で開くと、")
                 if (older) append("古いバージョンで開くことになるので、ワールドが読み込めなかったり壊れたりすることがあります。")
                 else append("ブロックや持ち物が消えたり、ワールドの一部が作り直されたりすることがあります。")
                 if (src.type.addonDir != null && src.type != type) append("${src.type.addonWord}のブロックは消えます。")
@@ -431,7 +439,7 @@ class PickVersionScreen(act: MainActivity, private val draft: Draft) : Screen(ac
             val busy = Installer.progress.running && Installer.progress.profileId == old.id
             if (!old.installed && !busy) { Profiles.delete(act, old); PendingCopy.clear(act, old.id) }
         }
-        val name = draft.name.ifBlank { "${type.label} $mc" }
+        val name = draft.name.ifBlank { if (type.isBedrock) "${type.label} ${Catalog.bedrockLabel(mc)}" else "${type.label} $mc" }
         val p = Profiles.create(act, name, type, mc, if (type.hasLoaderVersion) draft.loader else null)
         draft.createdId = p.id
         draft.copyFrom?.let { PendingCopy.set(act, p.id, it) }
@@ -503,11 +511,15 @@ class SetupScreen(act: MainActivity, private val profileId: String, private val 
             l.add(bar, lp().margins(act, t = 8))
             add(l, lp().margins(act, b = 10))
 
+            val bedrock = p.type.isBedrock
             val e = act.card()
-            e.add(act.text("Minecraft の EULA（利用規約）", 15f, bold = true))
-            e.add(act.text("サーバーを動かすには、Mojang の EULA に同意する必要があります。読んでから、同意するときだけチェックを入れてください。", 13f, C.TEXT2), lp().margins(act, t = 4))
+            e.add(act.text(if (bedrock) "PowerNukkitX のライセンス（LGPL v3）" else "Minecraft の EULA（利用規約）", 15f, bold = true))
+            e.add(act.text(
+                if (bedrock) "PowerNukkitX は、最初の起動のときにライセンス（GNU LGPL v3）への同意を求めます。このアプリでは、その同意をこのチェックで行います。読んでから、同意するときだけチェックを入れてください。"
+                else "サーバーを動かすには、Mojang の EULA に同意する必要があります。読んでから、同意するときだけチェックを入れてください。",
+                13f, C.TEXT2), lp().margins(act, t = 4))
             eula = CheckBox(act).apply {
-                text = "EULA を読んで同意します"
+                text = if (bedrock) "ライセンスを読んで同意します" else "EULA を読んで同意します"
                 setTextColor(C.TEXT)
                 buttonTintList = ColorStateList.valueOf(C.ACCENT)
                 isChecked = ServerManager.isEulaAccepted(act, p)
@@ -517,7 +529,9 @@ class SetupScreen(act: MainActivity, private val profileId: String, private val 
                 }
             }
             e.add(eula, lp().margins(act, t = 6))
-            e.add(act.button("EULA を開く（ブラウザ）", BtnStyle.TEXT) { act.openUrl(ServerManager.EULA_URL) }, lp(ViewGroup.LayoutParams.WRAP_CONTENT))
+            e.add(act.button(if (bedrock) "ライセンスを開く（ブラウザ）" else "EULA を開く（ブラウザ）", BtnStyle.TEXT) {
+                act.openUrl(if (bedrock) Catalog.PNX_LICENSE_URL else ServerManager.EULA_URL)
+            }, lp(ViewGroup.LayoutParams.WRAP_CONTENT))
             add(e, lp().margins(act, b = 10))
 
             errorBox = act.vbox()
@@ -631,7 +645,7 @@ class SetupScreen(act: MainActivity, private val profileId: String, private val 
         startBtn.setEnabledLook(ready)
         startBtn.text = when {
             runningHere || copying -> "準備しています…"
-            p.installed && javaOk && !eula.isChecked -> "EULA に同意すると起動できます"
+            p.installed && javaOk && !eula.isChecked -> if (p.type.isBedrock) "ライセンスに同意すると起動できます" else "EULA に同意すると起動できます"
             else -> "サーバーを起動"
         }
     }

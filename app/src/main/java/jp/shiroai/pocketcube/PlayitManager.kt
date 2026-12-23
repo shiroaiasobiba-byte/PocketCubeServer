@@ -54,7 +54,67 @@ object PlayitManager {
     @Volatile var addresses: List<String> = emptyList()
         private set
 
-    fun publicAddress(): String? = addresses.firstOrNull()
+    /**
+     * playit のトンネル1本。
+     * proto は "tcp" / "udp" / "both"。localPort は API が教えてくれたときだけ入る。
+     */
+    data class Tunnel(val address: String, val kind: String, val proto: String, val localPort: Int?) {
+        val host get() = address.substringBeforeLast(':')
+        val port get() = address.substringAfterLast(':', "").toIntOrNull()
+        /** 種類が分からないとき（API が port_type を返さないとき）は、これまでどおり TCP とみなす */
+        val tcp get() = proto == "tcp" || proto == "both" || proto.isEmpty()
+        val udp get() = proto == "udp" || proto == "both"
+    }
+
+    /** 使えるトンネル（無効になっているものは入れない） */
+    @Volatile var tunnels: List<Tunnel> = emptyList()
+        private set
+
+    /**
+     * Java 版のサーバーのアドレス: TCP のトンネル。Minecraft Java の種類か、ローカルが 25565 のものを先に。
+     * 統合版（NetherNet）のアドレス: 友達が入れるのは TCP のトンネル（ローカル 19132）。
+     *   UDP だけのトンネル（「Minecraft Bedrock」の種類も）は、ゲームのデータ用なのでここには出さない。
+     */
+    fun publicAddress(bedrock: Boolean? = null): String? {
+        val ts = tunnels
+        if (bedrock == null) return ts.firstOrNull()?.address
+        return if (bedrock) bedrockTcp(ts)?.address
+        else (ts.firstOrNull { it.tcp && it.localPort == 25565 }
+            ?: ts.firstOrNull { it.tcp && it.kind.contains("java", true) }
+            ?: ts.firstOrNull { it.tcp && it.localPort == null && !it.kind.contains("bedrock", true) })?.address
+    }
+
+    private fun bedrockTcp(ts: List<Tunnel>): Tunnel? =
+        ts.firstOrNull { it.tcp && it.localPort == 19132 }
+            ?: ts.firstOrNull { it.tcp && it.localPort == null && !it.kind.contains("java", true) }
+
+    private fun bedrockUdp(ts: List<Tunnel>): Tunnel? =
+        ts.firstOrNull { it.udp && it.localPort == 19133 }
+            ?: ts.firstOrNull { it.udp && it.localPort == null && !it.kind.contains("bedrock", true) }
+            ?: ts.firstOrNull { it.udp && it.localPort == null }
+
+    /** 統合版のゲームのデータ用の UDP トンネル（最後に分かったもの。playit を止めていても覚えている） */
+    fun bedrockUdpTunnel(ctx: Context): Tunnel? = bedrockUdp(tunnels.ifEmpty { savedTunnels(ctx) })
+
+    /** 統合版用に、TCP と UDP のトンネルがそろっているか */
+    fun bedrockReady(ctx: Context): Boolean {
+        val ts = tunnels.ifEmpty { savedTunnels(ctx) }
+        return bedrockTcp(ts) != null && bedrockUdp(ts) != null
+    }
+
+    private fun savedTunnels(ctx: Context): List<Tunnel> = try {
+        val a = org.json.JSONArray(prefs(ctx).getString("tunnels", "[]"))
+        (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            Tunnel(o.getString("a"), o.optString("k"), o.optString("p"), if (o.has("l")) o.getInt("l") else null)
+        }
+    } catch (_: Exception) { emptyList() }
+
+    private fun saveTunnels(ctx: Context, ts: List<Tunnel>) {
+        val a = org.json.JSONArray()
+        for (t in ts) a.put(JSONObject().put("a", t.address).put("k", t.kind).put("p", t.proto).apply { t.localPort?.let { put("l", it) } })
+        prefs(ctx).edit().putString("tunnels", a.toString()).apply()
+    }
     fun isRunning(): Boolean = process != null
 
     private val listeners = mutableListOf<() -> Unit>()
@@ -239,7 +299,7 @@ object PlayitManager {
         stop()
         secretFile(ctx).delete()
         addressText = ""
-        addresses = emptyList()
+        addresses = emptyList(); tunnels = emptyList()
         log("この端末に保存していた鍵を消しました。playit.gg のページに残ったエージェントは、そちらで削除できます")
         changed()
     }
@@ -279,7 +339,7 @@ object PlayitManager {
                     process = null
                     poller?.interrupt()
                     poller = null
-                    addresses = emptyList()
+                    addresses = emptyList(); tunnels = emptyList()
                     addressText = ""
                 }
                 changed()
@@ -295,7 +355,7 @@ object PlayitManager {
     fun stop() {
         poller?.interrupt()
         poller = null
-        addresses = emptyList()
+        addresses = emptyList(); tunnels = emptyList()
         addressText = ""
         val p = synchronized(this) { process.also { process = null } } ?: return
         p.destroy()
@@ -341,7 +401,7 @@ object PlayitManager {
             var lastShown = ""
             try {
                 while (process != null && !Thread.currentThread().isInterrupted) {
-                    val text = try { fetchAddresses(key) } catch (e: Exception) { "アドレスを取得できませんでした（${e.message}）" }
+                    val text = try { fetchAddresses(ctx, key) } catch (e: Exception) { "アドレスを取得できませんでした（${e.message}）" }
                     addressText = text
                     if (text != lastShown) {
                         lastShown = text
@@ -357,7 +417,7 @@ object PlayitManager {
         t.start()
     }
 
-    private fun fetchAddresses(key: String): String {
+    private fun fetchAddresses(ctx: Context, key: String): String {
         val res = call("/v1/agents/rundata", JSONObject(), key)
         if (res.optString("status") != "success") {
             return "アドレスを取得できませんでした: ${res.optString("status")} ${res.opt("data")}"
@@ -365,25 +425,44 @@ object PlayitManager {
         val data = res.getJSONObject("data")
         val tunnels = data.optJSONArray("tunnels")
         val lines = mutableListOf<String>()
-        val found = mutableListOf<String>()
+        val found = mutableListOf<Tunnel>()
         if (tunnels != null) {
             for (i in 0 until tunnels.length()) {
                 val t = tunnels.getJSONObject(i)
                 val addr = t.optString("display_address")
                 val kind = t.optString("tunnel_type_display")
+                // port_type: "tcp" / "udp" / "both"（playit の API の AgentTunnelV1）
+                val proto = t.optString("port_type").lowercase()
                 val off = if (t.isNull("disabled_reason")) "" else "（無効: ${t.optString("disabled_reason")}）"
-                lines += "外から接続: $addr  [$kind]$off"
-                if (off.isEmpty() && addr.isNotEmpty()) found += addr
+                lines += "外から接続: $addr  [$kind${if (proto.isNotEmpty()) " / ${proto.uppercase()}" else ""}]$off"
+                if (off.isEmpty() && addr.isNotEmpty()) found += Tunnel(addr, kind, proto, localPortOf(t))
             }
         }
         val pending = data.optJSONArray("pending")?.length() ?: 0
         if (pending > 0) lines += "準備中のトンネルが $pending 個あります（少し待つと出ます）"
-        if (lines.isEmpty()) lines += "トンネルがまだありません。playit.gg で Minecraft Java のトンネルを作ってください"
-        addresses = found
+        if (lines.isEmpty()) lines += "トンネルがまだありません。playit.gg でトンネルを作ってください（設定の「外部公開」に作り方があります）"
+        this.tunnels = found
+        addresses = found.map { it.address }
+        saveTunnels(ctx, found)
         return lines.joinToString("\n")
     }
 
     // ---- 共通 ----
+
+    /**
+     * トンネルのローカルのポート。API の agent_config.fields に名前と値で入っていることがある
+     * （名前が決まっていないので、port を含む名前で数字のものを探す。見つからなければ null）
+     */
+    private fun localPortOf(t: JSONObject): Int? {
+        t.optInt("local_port", -1).takeIf { it in 1..65535 }?.let { return it }
+        val fields = t.optJSONObject("agent_config")?.optJSONArray("fields") ?: return null
+        for (i in 0 until fields.length()) {
+            val o = fields.optJSONObject(i) ?: continue
+            val n = o.optString("name").lowercase()
+            if (n.contains("port") && n.contains("local")) o.optString("value").trim().toIntOrNull()?.takeIf { it in 1..65535 }?.let { return it }
+        }
+        return null
+    }
 
     private fun processBuilder(ctx: Context, bin: File, args: List<String>): ProcessBuilder {
         val tmp = File(ctx.cacheDir, "tmp").apply { mkdirs() }

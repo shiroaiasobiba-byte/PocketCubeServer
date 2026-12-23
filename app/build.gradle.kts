@@ -10,8 +10,8 @@ android {
         applicationId = "jp.shiroai.pocketcube"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.1"
+        versionCode = 14
+        versionName = "1.1.0"
         ndk {
             // POCO F5 は 64bit ARM。Termux の Java も aarch64 版を使う
             abiFilters += "arm64-v8a"
@@ -21,6 +21,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // 統合版の通信の部品（jniLibs の libdatachannel-java.so）は、別のプロセスの Java が読むので、
+            // APK の中に入れたままにせず、端末のフォルダ（nativeLibraryDir）に取り出してもらう
+            useLegacyPackaging = true
         }
     }
 

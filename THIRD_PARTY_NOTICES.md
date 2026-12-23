@@ -37,6 +37,14 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 - Copyright JetBrains s.r.o. and Kotlin Programming Language contributors
 - ライセンス本文: https://www.apache.org/licenses/LICENSE-2.0
 
+### libdatachannel-java（統合版の通信の部品、Android 用）
+- 用途: 統合版（PowerNukkitX）の NetherNet（WebRTC）の通信。PowerNukkitX が配っていない Android 用を、scripts/build-libdatachannel-android.sh でビルドして同梱しています
+- 置き場所: app/src/main/jniLibs/arm64-v8a/libdatachannel-java.so（このリポジトリにも、ビルドしたものを入れてあります）
+- 入っているもの: libdatachannel-java（MIT）、libdatachannel（MPL-2.0）、libjuice（MPL-2.0）、usrsctp（BSD-3-Clause）、libsrtp（BSD-3-Clause）、plog（MIT）、nlohmann/json（MIT）、Mbed TLS（Apache-2.0）
+- ソース: https://github.com/opencollab-incubator/libdatachannel-java と、その submodule。どのコミット・どの版から作ったかは app/src/main/jniLibs/arm64-v8a/libdatachannel-java.BUILD-INFO.txt に書いてあります。Mbed TLS は https://github.com/Mbed-TLS/mbedtls の、同じファイルに書いた版です
+- ライセンスの本文: app/src/main/assets/licenses/（APK にも入っていて、アプリの「設定 → オープンソースライセンス → 全文を見る」で読めます）
+- 変更: ソースは変えていません。ビルドのときに、jni/src/init.cpp の Android では使えない部分（musl 向けのスレッドの設定）を外す行だけ足すことがあります（scripts/build-libdatachannel-android.sh を参照）
+
 ## 2. APK には入っておらず、使うときにダウンロードするもの
 
 次のものはこのリポジトリにも APK にも入っていません。
@@ -83,6 +91,7 @@ OpenJDK と一緒にダウンロードされる主なライブラリと、Termux
 | Fabric Loader / Fabric サーバーランチャー | meta.fabricmc.net | Apache License 2.0 |
 | Quilt Loader / Quilt インストーラー | meta.quiltmc.org, quiltmc.org | Apache License 2.0 |
 | Paper | fill.papermc.io | GPL-3.0 と MIT の混在（詳しくは PaperMC のリポジトリ） |
+| PowerNukkitX（統合版のサーバー） | GitHub のリリース（github.com/PowerNukkitX/PowerNukkitX） | LGPL-3.0（jar の中のライブラリはそれぞれのライセンス）。起動時のライセンス確認は、準備画面で利用者本人がチェックしたときだけ省きます |
 
 正確なライセンスは、それぞれの配布元やリポジトリで確かめてください。
 

@@ -27,7 +27,7 @@ object Crash {
     private val fabricLine = Regex("Mod '(.+?)' \\((.+?)\\) (\\S+) requires (.+?) of '(.+?)' \\((.+?)\\), (?:but only the wrong version is present: (\\S+?)!|which is missing!)")
 
     /** 今回の起動のログ（アプリが受け取った分）から、よくある止まり方を探す */
-    fun explain(lines: List<String>): Reason? {
+    fun explain(lines: List<String>, p: Profile? = null): Reason? {
         val all = lines.joinToString("\n")
         when {
             all.contains("Incompatible mods found") || all.contains("Incompatible mod set") || all.contains("are incompatible with the game or each other") -> {
@@ -46,11 +46,13 @@ object Crash {
                 return Reason("MOD の前提 MOD が足りないか、バージョンが合わないため、起動できませんでした。", details, true)
             }
             all.contains("UnsupportedClassVersionError") ->
-                return Reason("MOD かサーバーが、今の Java より新しい Java を必要としています。", emptyList(), true)
-            all.contains("FAILED TO BIND TO PORT") ->
-                return Reason("ポート ${ServerManager.PORT} がほかのアプリで使われています。ほかのサーバーアプリを止めてから起動してください。", emptyList(), false)
+                return Reason("${p?.type?.addonWord ?: "MOD"}かサーバーが、今の Java より新しい Java を必要としています。", emptyList(), true)
+            all.contains("FAILED TO BIND TO PORT") || all.contains("Address already in use") ->
+                return Reason("ポート ${p?.type?.defaultPort ?: ServerManager.PORT} がほかのアプリで使われています。ほかのサーバーアプリを止めてから起動してください。", emptyList(), false)
+            p?.type?.isBedrock == true && all.contains("UnsatisfiedLinkError") ->
+                return Reason("統合版の通信部品（libdatachannel）を読み込めませんでした。アプリを最新のビルドに入れ直してください。", emptyList(), false)
             all.contains("OutOfMemoryError") ->
-                return Reason("メモリが足りなくなりました。設定でメモリ上限を変えるか、MOD を減らしてください。", emptyList(), false)
+                return Reason(if (p?.type?.isBedrock == true) "メモリが足りなくなりました。設定でメモリ上限を上げるか、プラグインを減らしてください。" else "メモリが足りなくなりました。設定でメモリ上限を変えるか、MOD を減らしてください。", emptyList(), false)
         }
         return null
     }
@@ -61,7 +63,8 @@ object Crash {
     private const val ID_DOWN = 7
 
     fun reportsDir(ctx: Context, p: Profile) = File(Profiles.serverDir(ctx, p), "crash-reports")
-    fun latestLog(ctx: Context, p: Profile) = File(Profiles.serverDir(ctx, p), "logs/latest.log")
+    /** 統合版（PowerNukkitX）は logs/server.log に書く */
+    fun latestLog(ctx: Context, p: Profile) = File(Profiles.serverDir(ctx, p), if (p.type.isBedrock) "logs/server.log" else "logs/latest.log")
 
     /** クラッシュレポート（新しい順） */
     fun reports(ctx: Context, p: Profile): List<File> {
@@ -225,7 +228,7 @@ class CrashReportScreen(act: MainActivity, private val p: Profile, private val f
                         val c = act.card(12)
                         c.add(act.mono(h.joinToString("\n"), 11.5f).apply { setTextIsSelectable(true) })
                         add(c, lp().margins(act, b = 4))
-                        add(act.text("MOD 名が出ていたら、その MOD を外すか、版を合わせると直ることが多いです", 12f, C.TEXT2), lp().margins(act, b = 12))
+                        add(act.text("${p.type.addonWord}の名前が出ていたら、その${p.type.addonWord}を外すか、版を合わせると直ることが多いです", 12f, C.TEXT2), lp().margins(act, b = 12))
                     }
                     add(act.sectionLabel("全文"))
                     val c = act.card(12)

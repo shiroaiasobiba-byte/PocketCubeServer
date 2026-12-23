@@ -11,3 +11,5 @@ captures/
 keystore.properties
 release/
 *.apk
+# scripts/build-libdatachannel-android.sh の作業フォルダ
+.native-build/

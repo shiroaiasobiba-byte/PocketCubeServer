@@ -177,6 +177,8 @@ object Mods {
                 ServerType.FORGE -> "forge" in k
                 ServerType.NEOFORGE -> "neoforge" in k || "forge" in k
                 ServerType.PAPER -> "plugin" in k
+                // Nukkit 系も plugin.yml を使うので、Paper 用と見分けられない。中身までは確かめない
+                ServerType.PNX -> "plugin" in k
                 ServerType.VANILLA -> true
             }
             if (!ok) {

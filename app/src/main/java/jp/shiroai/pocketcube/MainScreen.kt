@@ -66,6 +66,12 @@ abstract class Tab(val main: MainScreen, val p: Profile) {
 /** Minecraft のユーザー名として正しいか（コマンドに混ぜても安全な文字だけ） */
 fun isPlayerName(s: String) = Regex("^[A-Za-z0-9_]{2,16}$").matches(s)
 
+/** 統合版のゲーマータグ（英数字・_・空白。前後に空白は無し） */
+fun isBedrockName(s: String) = Regex("^[A-Za-z0-9_](?:[A-Za-z0-9_ ]{0,30}[A-Za-z0-9_])?$").matches(s)
+
+/** コマンドに入れるときの名前。空白があるときは "" でくくる（統合版のゲーマータグ） */
+fun commandName(s: String) = if (s.contains(' ')) "\"$s\"" else s
+
 /**
  * ホーム（5つのタブ）。上にワールド名と状態、下にタブの切り替え。
  */
@@ -120,7 +126,9 @@ class MainScreen(act: MainActivity) : Screen(act) {
             setPadding(0, act.dp(6), 0, act.dp(8))
         }
         navItems.clear()
-        names.forEachIndexed { i, n ->
+        names.forEachIndexed { i, n0 ->
+            // 4番目のタブは、プラグインを入れる種類（Paper・統合版）では「プラグイン」と出す
+            val n = if (i == 3 && p.type.addonWord != "MOD") p.type.addonWord else n0
             val t = act.text(n, 12f, C.TEXT2).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, act.dp(10), 0, act.dp(10))
@@ -244,7 +252,7 @@ class HomeTab(main: MainScreen, p: Profile) : Tab(main, p) {
                 else -> "起動すると、同じWi-Fiの人が入れるようになります"
             }
             ServerManager.State.PREPARING -> "Java やサーバー本体を準備しています"
-            ServerManager.State.STARTING -> "起動中です。MODが多いと数分かかります"
+            ServerManager.State.STARTING -> if (p.type.isBedrock) "起動中です。初めての起動はワールドを作るので少しかかります" else "起動中です。MODが多いと数分かかります"
             ServerManager.State.RUNNING -> "入れます"
             ServerManager.State.STOPPING -> "ワールドを保存して止めています"
         }
@@ -318,13 +326,21 @@ class HomeTab(main: MainScreen, p: Profile) : Tab(main, p) {
         // アドレス
         add(act.sectionLabel("つなぎ方"))
         val ad = act.card(4).apply { setPadding(act.dp(16), act.dp(4), act.dp(16), act.dp(4)) }
-        val lan = ServerManager.localAddress()
+        val lan = ServerManager.localAddress(p.type.defaultPort)
         ad.add(addrRow("同じWi-Fiから", lan ?: "Wi-Fi につながっていません", lan))
+        if (p.type.isBedrock) {
+            ad.add(act.text("統合版では「サーバー」タブ →「サーバーを追加」で、: の前をサーバーアドレス、後ろの数字をポートに入れてください。", 12f, C.TEXT3).apply { setPadding(0, 0, 0, act.dp(10)) })
+        }
         ad.add(act.divider())
-        val pub = PlayitManager.publicAddress()
+        val pub = PlayitManager.publicAddress(p.type.isBedrock)
         val phase = PlayitManager.phase(act)
         when {
-            pub != null -> ad.add(addrRow("外から（playit.gg）", pub, pub))
+            pub != null -> {
+                ad.add(addrRow("外から（playit.gg）", pub, pub))
+                // 統合版は UDP のトンネルもないと、手続きは通ってもゲームに入れない
+                if (p.type.isBedrock && PlayitManager.bedrockUdpTunnel(act) == null)
+                    ad.add(act.text("統合版は UDP のトンネル（ローカルのポート ${p.type.bedrockUdpPort}）も必要です。設定の「外部公開」を見てください。", 12f, C.WARN).apply { setPadding(0, 0, 0, act.dp(10)) })
+            }
             phase == PlayitManager.Phase.RUNNING -> ad.add(addrRow("外から（playit.gg）", "アドレスを確認しています…", null))
             else -> ad.add(act.valueRow("外から", "設定する", if (phase == PlayitManager.Phase.READY) "連携済み。公開は止まっています" else "設定の「外部公開」で使えるようにできます") { main.selectTab(4) })
         }
@@ -552,7 +568,7 @@ class ConsoleTab(main: MainScreen, p: Profile) : Tab(main, p) {
                 val online = if (ServerManager.runningProfileId == p.id) ServerManager.onlinePlayers().keys.toList() else emptyList()
                 if (online.isEmpty()) { fillInput(t); return@choose }
                 act.choose("だれに？", online + "名前は自分で入れる") { pi ->
-                    if (pi < online.size) fillInput(t.replace(ConsoleCommands.PLAYER, online[pi])) else fillInput(t)
+                    if (pi < online.size) fillInput(t.replace(ConsoleCommands.PLAYER, commandName(online[pi]))) else fillInput(t)
                 }
             }
         }

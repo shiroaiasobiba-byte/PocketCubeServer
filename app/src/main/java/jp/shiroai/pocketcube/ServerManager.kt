@@ -93,10 +93,17 @@ object ServerManager {
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val joinRe = Regex("\\]: ([A-Za-z0-9_]{2,16}) joined the game")
     private val leftRe = Regex("\\]: ([A-Za-z0-9_]{2,16}) left the game")
+    // 統合版（PowerNukkitX）: 「12:00:00 [Server Thread] [INFO] Shiro Neko がゲームに参加しました」。名前に空白が入ることがある
+    private val bedrockJoinRe = Regex("\\] \\[INFO\\] ([A-Za-z0-9_][A-Za-z0-9_ ]{0,30}[A-Za-z0-9_]|[A-Za-z0-9_]) (?:joined the game|がゲームに参加しました)\\s*$")
+    private val bedrockLeftRe = Regex("\\] \\[INFO\\] ([A-Za-z0-9_][A-Za-z0-9_ ]{0,30}[A-Za-z0-9_]|[A-Za-z0-9_]) (?:left the game|が退出しました)\\s*$")
+    /** Minecraft の色の記号（§a など）。PowerNukkitX は色を切っても残すことがある */
+    private val mcColor = Regex("\u00A7[0-9a-zA-Z]")
     private val tpsRes = listOf(
         Regex("Mean TPS: ([0-9.]+)"),
         Regex("TPS from last 1m, 5m, 15m: \\*?([0-9.]+)"),
         Regex("Overall\\s*:?\\s*([0-9.]+) TPS"),
+        // PowerNukkitX の status
+        Regex("Current TPS: ([0-9.]+)"),
     )
     private val mspt = Regex("Average time per tick: ([0-9.]+) ?ms")
     private val ansi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
@@ -152,18 +159,20 @@ object ServerManager {
 
     /** 利用者が画面のチェックボックスを操作したときだけ呼ぶ */
     fun writeEula(ctx: Context, p: Profile, accepted: Boolean) {
+        // 統合版（PowerNukkitX）は Mojang のサーバーではないので、同じファイルに PowerNukkitX のライセンスへの同意を書く
+        val what = if (p.type.isBedrock) "PowerNukkitX のライセンス（LGPL v3）: ${Catalog.PNX_LICENSE_URL}" else EULA_URL
         File(Profiles.serverDir(ctx, p), "eula.txt").writeText(
-            "# $EULA_URL\n# アプリの画面で利用者本人がチェックした結果\neula=$accepted\n"
+            "# $what\n# アプリの画面で利用者本人がチェックした結果\neula=$accepted\n"
         )
     }
 
-    /** 同じ Wi-Fi の友達が接続するときのアドレス（Wi-Fi を先に） */
-    fun localAddress(): String? = try {
+    /** 同じ Wi-Fi の友達が接続するときのアドレス（Wi-Fi を先に）。統合版は 19132 */
+    fun localAddress(port: Int = PORT): String? = try {
         NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback }
             .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
             .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<Inet4Address>().map { it.hostAddress } }
-            .firstOrNull()?.let { "$it:$PORT" }
+            .firstOrNull()?.let { "$it:$port" }
     } catch (e: Exception) {
         null
     }
@@ -176,7 +185,7 @@ object ServerManager {
         synchronized(this) {
             if (state != State.IDLE) { log("今は ${state.label} なので起動できません"); return none }
             if (!p.installed || p.launch.isEmpty()) { log("この構成はまだ準備ができていません"); return none }
-            if (!isEulaAccepted(ctx, p)) { log("EULA に同意していないので起動できません"); return none }
+            if (!isEulaAccepted(ctx, p)) { log(if (p.type.isBedrock) "PowerNukkitX のライセンスに同意していないので起動できません" else "EULA に同意していないので起動できません"); return none }
             runningProfileId = p.id
             stopRequested = false; stopping = false; forceKilled = false
             crashSeen = false; oomWarned = false; startingNoticeShown = false
@@ -203,6 +212,8 @@ object ServerManager {
             Profiles.touch(ctx, p)
             log("サーバーを起動します: ${p.description}（メモリ上限 ${memoryMb}MB）")
             Stability.preStartWarning(ctx, memoryMb)?.let { log("※ $it") }
+            // 統合版: NetherNet の UDP ポートの固定と、playit の UDP トンネルのアドレスを pnx.yml に書く
+            if (p.type.isBedrock) PnxConfig.prepare(ctx, p, ::log)
             event("サーバーを起動")
             val proc = pb.start()
             process = proc
@@ -231,24 +242,26 @@ object ServerManager {
 
     private fun onServerLine(raw0: String) {
         lastServerLineAt = System.currentTimeMillis()
-        val raw = if (raw0.indexOf('\u001B') >= 0) raw0.replace(ansi, "") else raw0
+        val raw1 = if (raw0.indexOf('\u001B') >= 0) raw0.replace(ansi, "") else raw0
+        val raw = if (raw1.indexOf('\u00A7') >= 0) raw1.replace(mcColor, "") else raw1
         val level = when {
-            raw.contains("/ERROR]") || raw.contains(" ERROR ") || raw.contains("/FATAL]") -> Level.ERROR
-            raw.contains("/WARN]") || raw.contains(" WARN ") -> Level.WARN
+            raw.contains("/ERROR]") || raw.contains(" ERROR ") || raw.contains("/FATAL]") || raw.contains("[ERROR]") || raw.contains("[FATAL]") -> Level.ERROR
+            raw.contains("/WARN]") || raw.contains(" WARN ") || raw.contains("[WARN]") -> Level.WARN
             else -> Level.INFO
         }
         add(raw, level)
-        if (state == State.STARTING && raw.contains("Done (") && raw.contains("help")) {
+        val done = (raw.contains("Done (") && raw.contains("help")) || raw.contains("起動完了(")
+        if (state == State.STARTING && done) {
             startedAt = System.currentTimeMillis()
             setState(State.RUNNING)
             event("起動完了")
         }
-        joinRe.find(raw)?.let { m ->
+        (joinRe.find(raw) ?: bedrockJoinRe.find(raw))?.let { m ->
             val name = m.groupValues[1]
             synchronized(online) { online[name] = System.currentTimeMillis() }
             event("$name が参加")
         }
-        leftRe.find(raw)?.let { m ->
+        (leftRe.find(raw) ?: bedrockLeftRe.find(raw))?.let { m ->
             val name = m.groupValues[1]
             synchronized(online) { online.remove(name) }
             event("$name が退出")
@@ -256,11 +269,11 @@ object ServerManager {
         if (raw.contains("Can't keep up!")) { lagWarnings++; notifyChanged() }
         for (re in tpsRes) re.find(raw)?.let { tps = it.groupValues[1].toDoubleOrNull(); notifyChanged() }
         mspt.find(raw)?.let { m -> m.groupValues[1].toDoubleOrNull()?.let { ms -> tps = minOf(20.0, 1000.0 / maxOf(ms, 0.1)); notifyChanged() } }
-        if (raw.contains("Saved the game") || raw.contains("Saved the world")) savedLatch?.countDown()
+        if (raw.contains("Saved the game") || raw.contains("Saved the world") || raw.contains("世界を保存しました")) savedLatch?.countDown()
         if (raw.contains("This crash report has been saved to") || raw.contains("Encountered an unexpected exception")) crashSeen = true
         if (!oomWarned && raw.contains("java.lang.OutOfMemoryError")) {
             oomWarned = true
-            log("メモリが足りなくなりました。設定でメモリ上限を上げるか、MOD を減らしてください")
+            log("メモリが足りなくなりました。設定でメモリ上限を上げるか、MOD やプラグインを減らしてください")
             event("メモリ不足")
         }
     }
@@ -306,6 +319,7 @@ object ServerManager {
         ServerType.FORGE -> "forge tps"
         ServerType.NEOFORGE -> "neoforge tps"
         ServerType.PAPER -> "tps"
+        ServerType.PNX -> "status"
         else -> "tick query"
     }
 
@@ -399,7 +413,8 @@ object ServerManager {
         val latch = java.util.concurrent.CountDownLatch(1)
         savedLatch = latch
         sendCommand("save-off", echo = false)
-        sendCommand("save-all flush", echo = false)
+        // 統合版（PowerNukkitX）の save-all は引数を取らない。flush を付けると文法エラーで保存されない
+        sendCommand(if (p.type.isBedrock) "save-all" else "save-all flush", echo = false)
         latch.await(60, TimeUnit.SECONDS)
         savedLatch = null
         return try {

@@ -176,7 +176,13 @@ class ServerService : Service() {
                             ServerManager.markPreparing(true)
                             try { Installer.setup(this, p) } finally { ServerManager.markPreparing(false) }
                         } else {
-                            runWithRestart(p)
+                            // 統合版（PowerNukkitX）で通信の部品がまだ無いとき（1.1.0-dev1 で作ったワールドなど）は先に準備する
+                            var ok = true
+                            if (Installer.pnxNeedsUpdate(this, p)) {
+                                ServerManager.markPreparing(true)
+                                try { ok = Installer.setup(this, p) } finally { ServerManager.markPreparing(false) }
+                            }
+                            if (ok) runWithRestart(Profiles.get(this, p.id) ?: p)
                         }
                     } finally {
                         // 準備だけのときは、手で動かしている外部公開まで止めない
@@ -235,7 +241,7 @@ class ServerService : Service() {
             val reason = ServerManager.allLines().let { all ->
                 // 今回の起動の分だけ（前の起動のログで間違えないように）
                 val from = all.indexOfLast { it.level == ServerManager.Level.APP && it.text.startsWith("サーバーを起動します") }
-                Crash.explain(all.drop(maxOf(0, from + 1)).filter { it.level != ServerManager.Level.APP }.map { it.text })
+                Crash.explain(all.drop(maxOf(0, from + 1)).filter { it.level != ServerManager.Level.APP }.map { it.text }, p)
             }
             failedBoots = if (r.reachedRunning) 0 else failedBoots + 1
             val now = System.currentTimeMillis()
@@ -243,8 +249,8 @@ class ServerService : Service() {
             val why = when {
                 !Stability.autoRestart(this) -> null
                 // 起動の途中でレポートが出たときは、MOD を直さないとまた同じところで落ちる
-                reason?.modProblem == true && !r.reachedRunning -> "MOD が合わないため起動できませんでした。自動の再起動はしません。MOD タブで直してから起動してください"
-                report != null && !r.reachedRunning -> "起動の途中でクラッシュしたので、自動の再起動はしません。MOD の組み合わせなどを直してから起動してください"
+                reason?.modProblem == true && !r.reachedRunning -> "${p.type.addonWord}やサーバーが合わないため起動できませんでした。自動の再起動はしません。${p.type.addonWord}タブで直してから起動してください"
+                report != null && !r.reachedRunning -> "起動の途中でクラッシュしたので、自動の再起動はしません。${p.type.addonWord}の組み合わせなどを直してから起動してください"
                 failedBoots >= 2 -> "起動の途中で2回続けて止まったので、自動の再起動はしません。ログを確かめてください"
                 crashes.size >= Stability.RESTART_MAX -> "10分の間に${Stability.RESTART_MAX}回落ちたので、自動の再起動はやめます"
                 else -> ""
@@ -384,8 +390,12 @@ class ServerService : Service() {
         getSystemService(NotificationManager::class.java).notify(ID_MAIN, buildNotification())
     }
 
-    private fun address(): String? =
-        PlayitManager.publicAddress().takeIf { PlayitManager.isRunning() } ?: ServerManager.localAddress()
+    private fun address(): String? {
+        val p = Profiles.get(this, ServerManager.runningProfileId)
+        val bedrock = p?.type?.isBedrock ?: false
+        return PlayitManager.publicAddress(bedrock).takeIf { PlayitManager.isRunning() }
+            ?: ServerManager.localAddress(p?.type?.defaultPort ?: ServerManager.PORT)
+    }
 
     private fun buildNotification(): Notification {
         val s = ServerManager.state
